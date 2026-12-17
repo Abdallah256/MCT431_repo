@@ -1,7 +1,0 @@
-batch,part_id,verdict,time_in_system_ms
-1,3143,FAIL,626
-1,3144,PASS,972
-1,3145,PASS,1302
-1,3146,FAIL,1636
-1,3147,PASS,1860
-1,3148,PASS,1860

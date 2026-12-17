@@ -1,0 +1,39 @@
+MCT431 Milestone 2 - unauthorised / malformed MQTT commands, real boards, 2026-11-30 17:01:25, recorded with Wireshark on the loopback adapter (evidence/captures/mqtt_unauthorised.pcapng)
+
+> python operator_mqtt.py mode mode=production
+sent mode (cmd_id mqtt-1796050886269), waiting for the gateway's answer
+OK: production mode
+
+> python operator_mqtt.py mode mode=benchmark --bad-signature
+sent mode (cmd_id mqtt-1796050886808), waiting for the gateway's answer
+REJECTED: bad signature (wrong key or the command was altered)
+
+> python operator_mqtt.py stop --user mallory
+sent stop (cmd_id mqtt-1796050887417), waiting for the gateway's answer
+REJECTED: unknown user 'mallory'
+
+> python operator_mqtt.py stop --old
+sent stop (cmd_id mqtt-1796050887924), waiting for the gateway's answer
+REJECTED: stale or replayed command (older than 60 s)
+
+> python operator_mqtt.py start --malformed
+sent start (cmd_id none: malformed), waiting for the gateway's answer
+REJECTED: not valid JSON
+
+> python operator_mqtt.py stop --broker-pass wrong
+BROKER REFUSED the login of 'operator': Not authorized
+
+> python operator_mqtt.py stop --broker-user viewer --broker-pass viewer-pass
+sent stop (cmd_id mqtt-1796050889448), waiting for the gateway's answer
+no answer from the gateway (is it running and connected to the broker?)
+
+> python operator_mqtt.py status --seconds 2
+17:01:45  [STORED copy from the broker, may be old - waiting for a live update] gateway clock 17:01:44  mode=production state=Idle A=on B=on queue=[] accepted=- rejected=- report=None
+17:01:45  [LIVE] gateway clock 17:01:45  mode=production state=Idle A=on B=on queue=[] accepted=- rejected=- report=None
+17:01:46  [LIVE] gateway clock 17:01:46  mode=production state=Idle A=on B=on queue=[] accepted=- rejected=- report=None
+
+
+Broker window during this test (screenshot report/figures/win_broker.png):
+17:01:28  LOGIN REFUSED: client 'operator-791f3d' user 'operator' (unknown user or wrong password)
+17:01:29  ACL DENIED: user 'viewer' may not subscribe 'mct431/operator/reply'
+17:01:29  ACL DENIED: user 'viewer' may not publish 'mct431/operator/cmd'

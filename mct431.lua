@@ -9,7 +9,10 @@
 --   [PSH, ACK] JOB 1101  Seq=22 Ack=40 Len=10
 -- Display filters it adds: mct431   mct431.type == "JOB"   mct431.id == 1101   mct431.verdict == "FAIL"
 --
--- The second part (at the end) decodes simulator.py's ESP32 A on TCP port 7000: see there.
+-- The second part decodes simulator.py's ESP32 A on TCP port 7000 (production and benchmark frames).
+-- The third part (Milestone 2) decodes the benchmark records on TCP port 6000 and UDP port 6001.
+-- In Milestone 2 the production link to ESP32 B is MQTT (port 1883), which Wireshark decodes by itself
+-- (filter: mqtt); port 5000 is only used by Milestone 1 captures.
 
 local mct = Proto("mct431", "MCT431 gateway <-> ESP32 B")
 local f_len = ProtoField.uint16("mct431.len", "Length", base.DEC)
@@ -110,6 +113,29 @@ local crc16 = load([[return function(s)
 end]])
 crc16 = crc16 and crc16()
 
+-- Milestone 2: describe a benchmark ATR (test_id != 0). A request carries a 16/64/128-byte payload; an answer
+-- carries 1 byte: the status flags found by the ESP32 (0 = correct).
+local STATUS_NAMES = { [1] = "CRC BAD", [2] = "LENGTH BAD", [4] = "PAYLOAD BAD", [8] = "DUPLICATE", [16] = "OUT OF ORDER",
+                       [32] = "GAP" }
+local function bench_text(frame)
+    if #frame < 10 then return "short frame" end
+    local test_id = frame:byte(1) * 256 + frame:byte(2)
+    local seq = ((frame:byte(3) * 256 + frame:byte(4)) * 256 + frame:byte(5)) * 256 + frame:byte(6)
+    local len = frame:byte(7) * 256 + frame:byte(8)
+    local crc_note = ""
+    if #frame == 10 + len and crc16 then
+        crc_note = (crc16(frame:sub(1, -3)) == frame:byte(-2) * 256 + frame:byte(-1)) and ", CRC ok" or ", CRC BAD"
+    end
+    if len == 1 and #frame == 11 then
+        local s, names = frame:byte(9), {}
+        for bit, name in pairs(STATUS_NAMES) do
+            if s & bit ~= 0 then names[#names + 1] = name end
+        end
+        return "ANSWER test " .. test_id .. " seq " .. seq .. ": " .. (s == 0 and "OK" or table.concat(names, "+")) .. crc_note
+    end
+    return "TEST RECORD test " .. test_id .. " seq " .. seq .. " (" .. len .. " B payload" .. crc_note .. ")"
+end
+
 function atr.dissector(buf, pinfo, tree)
     local n, off, texts = buf:len(), 0, {}
     while off < n do
@@ -136,7 +162,12 @@ function atr.dissector(buf, pinfo, tree)
             end
             local frame = string.char(table.unpack(bytes))
             local item = tree:add(atr, raw)
-            if #frame >= 10 and #frame == 10 + frame:byte(7) * 256 + frame:byte(8) then
+            if #frame >= 10 and (frame:byte(1) ~= 0 or frame:byte(2) ~= 0) then   -- Milestone 2 benchmark record
+                local text = bench_text(frame)
+                item:append_text(": " .. text)
+                item:add(a_text, raw, text)
+                texts[#texts + 1] = text
+            elseif #frame >= 10 and #frame == 10 + frame:byte(7) * 256 + frame:byte(8) then
                 local seq = ((frame:byte(3) * 256 + frame:byte(4)) * 256 + frame:byte(5)) * 256 + frame:byte(6)
                 local text = frame:sub(9, -3)
                 local crc = frame:byte(-2) * 256 + frame:byte(-1)
@@ -169,3 +200,55 @@ function atr.dissector(buf, pinfo, tree)
 end
 
 DissectorTable.get("tcp.port"):add(7000, atr)
+
+-- ---------------------------------------------------------------------------------------------------
+-- Milestone 2 benchmark links to ESP32 B: TCP port 6000 (2-byte length + ATR) and UDP port 6001 (one ATR per
+-- datagram). MQTT (port 1883) and Modbus TCP (port 502) need no add-on: Wireshark decodes them itself.
+-- Display filters it adds: mct431bench   mct431bench.text contains "GAP"
+local benchp = Proto("mct431bench", "MCT431 benchmark record (ATR)")
+local bp_text = ProtoField.string("mct431bench.text", "Record")
+benchp.fields = { bp_text }
+
+local function show_bench(frames, pinfo, label)
+    if #frames == 0 then return end
+    local text = table.concat(frames, " | ")
+    if tostring(pinfo.cols.protocol) == "MCT431-BENCH" then
+        pinfo.cols.info = " | " .. text
+    else
+        pinfo.cols.protocol = "MCT431-BENCH"
+        pinfo.cols.info = label .. text
+    end
+end
+
+function benchp.dissector(buf, pinfo, tree)
+    local frames = {}
+    if pinfo.src_port == 6001 or pinfo.dst_port == 6001 then   -- UDP: the whole datagram is one ATR
+        local text = bench_text(buf():raw())
+        tree:add(benchp, buf()):append_text(": " .. text):add(bp_text, buf(), text)
+        frames[1] = text
+        show_bench(frames, pinfo, "")
+        return
+    end
+    local off = 0
+    while off < buf:len() do                                   -- TCP: 2-byte length, then that many bytes
+        local left = buf:len() - off
+        if left < 2 then
+            pinfo.desegment_offset, pinfo.desegment_len = off, DESEGMENT_ONE_MORE_SEGMENT
+            break
+        end
+        local n = buf(off, 2):uint()
+        if left < n + 2 then
+            pinfo.desegment_offset, pinfo.desegment_len = off, n + 2 - left
+            break
+        end
+        local text = bench_text(buf(off + 2, n):raw())
+        tree:add(benchp, buf(off, n + 2)):append_text(": " .. text):add(bp_text, buf(off + 2, n), text)
+        frames[#frames + 1] = text
+        off = off + n + 2
+    end
+    local flags, numbers = tcp_summary()
+    show_bench(frames, pinfo, flags)
+end
+
+DissectorTable.get("tcp.port"):add(6000, benchp)
+DissectorTable.get("udp.port"):add(6001, benchp)

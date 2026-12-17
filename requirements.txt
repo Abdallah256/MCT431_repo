@@ -1,2 +1,4 @@
-aiohttp>=3.9
-pyserial>=3.5
+aiohttp
+pyserial
+paho-mqtt
+amqtt

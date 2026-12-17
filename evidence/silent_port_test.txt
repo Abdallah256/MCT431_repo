@@ -1,0 +1,7 @@
+Silent serial port, tested on the real ESP32 A (30 Nov 2026): esptool --after no-reset left A in its bootloader,
+where it sends nothing although COM15 stays open. Then the gateway was started. From its log:
+16:56:25.999  gateway ready. Operator page: http://localhost:8080  MQTT broker: 127.0.0.1:1883  ESP32 A: COM15
+16:56:26.020  serial port COM15 open
+16:56:31.024  ESP32 A silent for 5 s on an open port: reopening COM15 and resetting the board
+16:56:31.139  serial port COM15 open
+16:56:32.272  SERIAL RX seq=0 'HB'  [00 00 00 00 00 00 00 02 48 42 63 ba]

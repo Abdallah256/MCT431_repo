@@ -1,0 +1,22 @@
+14:08:50.216  gateway ready. Operator page: http://localhost:8080  MQTT broker: 127.0.0.1:1883  ESP32 A: COM99
+14:08:50.226  cannot open COM99 (could not open port 'COM99': FileNotFoundError(2, 'The system cannot find the file specified.', None, 2)). Serial ports on this PC: none. Retrying in 1 s
+14:08:50.231  MQTT broker connected (127.0.0.1:1883, user gateway)
+14:08:50.728  laptop mobile hotspot is OFF (no address 192.168.137.1): ESP32 B cannot connect. Turn it on in Settings > Network & internet > Mobile hotspot
+14:08:51.230  cannot open COM99 (could not open port 'COM99': FileNotFoundError(2, 'The system cannot find the file specified.', None, 2)). Serial ports on this PC: none. Retrying in 1 s
+14:08:52.234  cannot open COM99 (could not open port 'COM99': FileNotFoundError(2, 'The system cannot find the file specified.', None, 2)). Serial ports on this PC: none. Retrying in 1 s
+14:08:53.238  cannot open COM99 (could not open port 'COM99': FileNotFoundError(2, 'The system cannot find the file specified.', None, 2)). Serial ports on this PC: none. Retrying in 1 s
+14:08:54.242  cannot open COM99 (could not open port 'COM99': FileNotFoundError(2, 'The system cannot find the file specified.', None, 2)). Serial ports on this PC: none. Retrying in 1 s
+14:08:55.246  cannot open COM99 (could not open port 'COM99': FileNotFoundError(2, 'The system cannot find the file specified.', None, 2)). Serial ports on this PC: none. Retrying in 1 s
+14:08:56.250  cannot open COM99 (could not open port 'COM99': FileNotFoundError(2, 'The system cannot find the file specified.', None, 2)). Serial ports on this PC: none. Retrying in 1 s
+14:08:57.254  cannot open COM99 (could not open port 'COM99': FileNotFoundError(2, 'The system cannot find the file specified.', None, 2)). Serial ports on this PC: none. Retrying in 1 s
+14:08:58.259  cannot open COM99 (could not open port 'COM99': FileNotFoundError(2, 'The system cannot find the file specified.', None, 2)). Serial ports on this PC: none. Retrying in 1 s
+14:08:59.263  cannot open COM99 (could not open port 'COM99': FileNotFoundError(2, 'The system cannot find the file specified.', None, 2)). Serial ports on this PC: none. Retrying in 1 s
+14:09:00.267  cannot open COM99 (could not open port 'COM99': FileNotFoundError(2, 'The system cannot find the file specified.', None, 2)). Serial ports on this PC: none. Retrying in 1 s
+14:09:01.272  cannot open COM99 (could not open port 'COM99': FileNotFoundError(2, 'The system cannot find the file specified.', None, 2)). Serial ports on this PC: none. Retrying in 1 s
+14:09:02.277  cannot open COM99 (could not open port 'COM99': FileNotFoundError(2, 'The system cannot find the file specified.', None, 2)). Serial ports on this PC: none. Retrying in 1 s
+14:09:03.281  cannot open COM99 (could not open port 'COM99': FileNotFoundError(2, 'The system cannot find the file specified.', None, 2)). Serial ports on this PC: none. Retrying in 1 s
+14:09:04.286  cannot open COM99 (could not open port 'COM99': FileNotFoundError(2, 'The system cannot find the file specified.', None, 2)). Serial ports on this PC: none. Retrying in 1 s
+14:09:05.291  cannot open COM99 (could not open port 'COM99': FileNotFoundError(2, 'The system cannot find the file specified.', None, 2)). Serial ports on this PC: none. Retrying in 1 s
+14:09:06.294  cannot open COM99 (could not open port 'COM99': FileNotFoundError(2, 'The system cannot find the file specified.', None, 2)). Serial ports on this PC: none. Retrying in 1 s
+14:09:07.299  cannot open COM99 (could not open port 'COM99': FileNotFoundError(2, 'The system cannot find the file specified.', None, 2)). Serial ports on this PC: none. Retrying in 1 s
+14:09:08.302  cannot open COM99 (could not open port 'COM99': FileNotFoundError(2, 'The system cannot find the file specified.', None, 2)). Serial ports on this PC: none. Retrying in 1 s

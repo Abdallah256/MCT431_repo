@@ -1,93 +1,967 @@
 <!doctype html>
-<html>
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>MCT431 Operator</title>
+<script>
+  // light or dark: the operator's last choice, else the computer's setting
+  try { document.documentElement.dataset.theme = localStorage.getItem("mct431-theme")
+          || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"); } catch (e) {}
+</script>
 <style>
-  body { font-family: sans-serif; max-width: 900px; margin: 16px auto; padding: 0 16px; }
-  fieldset { margin-bottom: 12px; }
-  label { display: inline-block; margin: 4px 14px 4px 0; }
-  input { width: 70px; }
-  button { padding: 8px 18px; margin: 4px 6px 4px 0; font-size: 15px; }
-  #state { font-size: 26px; font-weight: bold; }
-  .Idle { color: gray; } .Running { color: green; } .Paused { color: darkorange; } .Fault { color: red; }
-  .on { color: green; } .off { color: red; }
-  pre { background: #f2f2f2; padding: 8px; height: 300px; overflow: auto; font-size: 12px; }
+  :root {
+    --bg: #f3f5f8; --surface: #fff; --surface-2: #f5f7fa; --line: #e1e6ed; --line-2: #cbd4df;
+    --text: #15202c; --text-2: #46546a; --muted: #5f6b7a;
+    --accent: #2a78d6; --accent-soft: #e4eefb; --on-accent: #fff;
+    --good: #14774a; --good-soft: #e0f3e9; --warn: #925600; --warn-soft: #fcefd8; --bad: #bf3329; --bad-soft: #fbe6e4;
+    --idle: #5d6b7a; --idle-soft: #e8ecf1; --log-bg: #101820; --log-text: #d3dde8;
+    --shadow: 0 1px 2px rgba(16, 24, 40, .05), 0 1px 3px rgba(16, 24, 40, .06);
+    --radius: 12px; color-scheme: light;
+  }
+  :root[data-theme=dark] {
+    --bg: #0d1218; --surface: #151c25; --surface-2: #1b2430; --line: #263241; --line-2: #354555;
+    --text: #e6edf4; --text-2: #b4c0cc; --muted: #8b97a5;
+    --accent: #3987e5; --accent-soft: #19304c; --on-accent: #fff;
+    --good: #3ccf8e; --good-soft: #11301f; --warn: #f0b04a; --warn-soft: #33270f; --bad: #ff7b70; --bad-soft: #3a1c1a;
+    --idle: #9aa7b5; --idle-soft: #222c38; --log-bg: #0a0f14; --log-text: #c9d4df;
+    --shadow: none; color-scheme: dark;
+  }
+  [hidden] { display: none !important; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+         background: var(--bg); color: var(--text); -webkit-text-size-adjust: 100%; }
+  button, input { font: inherit; color: inherit; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  code { font-family: ui-monospace, Consolas, monospace; font-size: .92em; background: var(--surface-2);
+         padding: 1px 5px; border-radius: 4px; }
+  .wrap { max-width: 1200px; margin: 0 auto; padding: 0 20px; }
+  .muted { color: var(--muted); } .small { font-size: 13px; }
+
+  /* top bar: name, live link, gateway clock, theme; the two tabs below */
+  .topbar { position: sticky; top: 0; z-index: 20; background: var(--surface); border-bottom: 1px solid var(--line); }
+  .bar-row { display: flex; align-items: center; gap: 10px 16px; flex-wrap: wrap; padding-top: 12px; padding-bottom: 6px; }
+  .brand { display: flex; align-items: center; gap: 12px; margin-right: auto; }
+  .logo { width: 38px; height: 38px; border-radius: 10px; background: var(--accent); display: grid; place-items: center; flex: none; }
+  .brand h1 { font-size: 17px; line-height: 1.2; margin: 0; letter-spacing: -.01em; }
+  .brand p { margin: 0; font-size: 12.5px; color: var(--muted); }
+  .meta { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .clock { font-size: 13px; color: var(--muted); white-space: nowrap; }
+  .clock b { color: var(--text); font-variant-numeric: tabular-nums; }
+  .icon-btn { width: 36px; height: 36px; border-radius: 9px; border: 1px solid var(--line); background: var(--surface-2);
+              cursor: pointer; font-size: 16px; line-height: 1; }
+  .tabs { display: flex; gap: 2px; }
+  .tab { border: 0; background: none; padding: 10px 14px; cursor: pointer; color: var(--muted); font-weight: 650;
+         border-bottom: 2px solid transparent; margin-bottom: -1px; }
+  .tab:hover { color: var(--text); }
+  .tab[aria-selected=true] { color: var(--accent); border-bottom-color: var(--accent); }
+  @media (max-width: 700px) { .topbar { position: static; } }
+
+  .pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; font-size: 12.5px;
+          font-weight: 650; background: var(--idle-soft); color: var(--idle); white-space: nowrap; }
+  .pill::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+  .pill.on { background: var(--good-soft); color: var(--good); }
+  .pill.off { background: var(--bad-soft); color: var(--bad); }
+  .pill.warn { background: var(--warn-soft); color: var(--warn); }
+
+  #stale { background: #b3261e; color: #fff; font-weight: 700; padding: 10px 20px; text-align: center; }
+  body.stale .live { opacity: .4; filter: grayscale(1); }
+
+  main.wrap { padding-top: 20px; padding-bottom: 56px; }
+  .stack > * + * { margin-top: 16px; }
+  .grid { display: grid; gap: 16px; }
+  .g-status { grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr); }
+  .g-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  @media (max-width: 880px) { .g-status, .g-2 { grid-template-columns: 1fr; } }
+
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow);
+          padding: 18px 20px; min-width: 0; }
+  .card h2 { font-size: 12.5px; text-transform: uppercase; letter-spacing: .07em; color: var(--muted); margin: 0 0 12px; font-weight: 750; }
+  .card h2 .aside { text-transform: none; letter-spacing: 0; font-weight: 500; }
+  .card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; margin-bottom: 12px; }
+  .card-head h2 { margin: 0; }
+  .empty { padding: 26px 16px; text-align: center; color: var(--muted); font-size: 14px; border: 1px dashed var(--line-2); border-radius: 10px; }
+  .note { margin: 12px 0 0; padding: 10px 12px; border-radius: 8px; font-size: 13.5px; }
+  .note.warn { background: var(--warn-soft); color: var(--warn); }
+  .note.bad { background: var(--bad-soft); color: var(--bad); }
+
+  /* mode switch */
+  .toolbar { display: flex; align-items: center; gap: 8px 14px; flex-wrap: wrap; }
+  .seg { display: inline-flex; flex-wrap: wrap; padding: 3px; background: var(--surface); border: 1px solid var(--line); border-radius: 11px; gap: 3px; }
+  .seg button { border: 0; background: none; padding: 7px 16px; border-radius: 8px; cursor: pointer; font-weight: 650; color: var(--text-2); }
+  .seg button:hover { background: var(--surface-2); }
+  .seg button[aria-pressed=true] { background: var(--accent); color: var(--on-accent); }
+
+  /* line state + connections */
+  .state { display: inline-flex; align-items: center; gap: 12px; font-size: 30px; font-weight: 800; letter-spacing: -.02em; color: var(--idle); }
+  .state::before { content: ""; width: 14px; height: 14px; border-radius: 50%; background: currentColor; box-shadow: 0 0 0 5px var(--idle-soft); }
+  .state.Running { color: var(--good); }
+  .state.Running::before { box-shadow: 0 0 0 5px var(--good-soft); animation: pulse 1.6s ease-in-out infinite; }
+  .state.Paused { color: var(--warn); } .state.Paused::before { box-shadow: 0 0 0 5px var(--warn-soft); }
+  .state.Fault { color: var(--bad); } .state.Fault::before { box-shadow: 0 0 0 5px var(--bad-soft); }
+  @keyframes pulse { 50% { box-shadow: 0 0 0 9px transparent; } }
+  .state-sub { margin: 8px 0 0; color: var(--muted); font-size: 13px; }
+  .fault-msg { margin: 12px 0 0; padding: 10px 12px; border-radius: 8px; background: var(--bad-soft); color: var(--bad); font-weight: 600; font-size: 14px; }
+  .devices { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .devices li { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 12px;
+                border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2); min-width: 0; }
+  .devices li > span { min-width: 0; }
+  .devices li > span b { display: block; font-size: 14px; }
+  .devices small { color: var(--muted); font-size: 12px; display: block; overflow-wrap: anywhere; }
+  @media (max-width: 520px) { .devices { grid-template-columns: 1fr; } }
+
+  /* forms */
+  .form-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+  @media (max-width: 1100px) { .form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; font-weight: 650; color: var(--text-2); min-width: 0; }
+  .field small { font-weight: 400; color: var(--muted); font-size: 12px; }
+  .input { position: relative; }
+  .field input { width: 100%; padding: 8px 11px; border: 1px solid var(--line-2); border-radius: 8px; background: var(--surface);
+                 font-size: 15px; font-variant-numeric: tabular-nums; }
+  .field input:focus { border-color: var(--accent); outline: none; box-shadow: 0 0 0 3px var(--accent-soft); }
+  .input em { position: absolute; right: 10px; top: 50%; transform: translateY(-50%); font-style: normal; color: var(--muted);
+              font-size: 13px; pointer-events: none; }
+  .input.unit input { padding-right: 36px; }
+  .rule { margin: 14px 0 0; padding: 10px 12px; border-radius: 8px; background: var(--surface-2); border: 1px dashed var(--line-2);
+          font-size: 13.5px; color: var(--text-2); }
+  .rule span { display: block; color: var(--muted); font-size: 12.5px; margin-top: 2px; }
+  .check { display: flex; gap: 8px; align-items: flex-start; font-size: 14px; margin-top: 12px; cursor: pointer; }
+  .check input { width: 18px; height: 18px; accent-color: var(--accent); margin: 2px 0 0; flex: none; }
+  .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 16px; }
+  .btn { display: inline-flex; align-items: center; gap: 6px; padding: 9px 18px; border-radius: 9px; border: 1px solid var(--line-2);
+         background: var(--surface); font-weight: 650; cursor: pointer; }
+  .btn:hover { background: var(--surface-2); }
+  .btn:active { transform: translateY(1px); }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+  .btn.primary:hover { filter: brightness(1.08); }
+  .btn.danger { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 45%, var(--line)); }
+  .btn.danger:hover { background: var(--bad-soft); }
+
+  /* progress bars, counters, the queue */
+  .prog-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: 13.5px; margin-top: 12px; }
+  .prog-head.first { margin-top: 0; }
+  .prog-head span { color: var(--text-2); font-weight: 650; }
+  .prog-head b { font-variant-numeric: tabular-nums; text-align: right; }
+  .bar { height: 10px; border-radius: 99px; background: var(--surface-2); border: 1px solid var(--line); overflow: hidden; margin-top: 6px; }
+  .bar i { display: block; height: 100%; width: 0; background: var(--accent); border-radius: 99px; transition: width .4s ease; }
+  .kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-top: 16px; }
+  .kpi { padding: 10px 12px; border-radius: 10px; background: var(--surface-2); border: 1px solid var(--line); min-width: 0; }
+  .kpi span { display: block; font-size: 12px; color: var(--muted); font-weight: 650; }
+  .kpi b { display: block; font-size: 21px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+  .kpi small { color: var(--muted); font-size: 12px; }
+  .kpi.warn b { color: var(--warn); }
+  .report { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; }
+  .report .kpi b { font-size: 18px; }
+  @media (max-width: 520px) { .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .flow { display: flex; gap: 10px 14px; flex-wrap: wrap; align-items: flex-end; margin-top: 16px; }
+  .flow-label { font-size: 12px; font-weight: 650; color: var(--muted); margin-bottom: 6px; }
+  .flow-arrow { color: var(--muted); font-size: 18px; padding-bottom: 5px; }
+  .slots { display: flex; flex-wrap: wrap; gap: 6px; }
+  .slot, .station { min-width: 44px; height: 34px; padding: 0 8px; border-radius: 7px; border: 1.5px dashed var(--line-2);
+                    display: grid; place-items: center; font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .slot.full { border: 1.5px solid var(--accent); background: var(--accent-soft); color: var(--accent); }
+  .station { min-width: 72px; border-style: solid; color: var(--muted); }
+  .station.busy { border-color: var(--good); background: var(--good-soft); color: var(--good); }
+  .settings-line { margin: 14px 0 0; font-size: 13px; color: var(--muted); }
+
+  /* benchmark plan: tick boxes drawn as chips */
+  .chip-row { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 6px 12px; align-items: start; padding: 10px 0;
+              border-bottom: 1px solid var(--line); }
+  .chip-row:first-of-type { padding-top: 0; }
+  .chip-row > span { font-size: 13px; font-weight: 650; color: var(--text-2); padding-top: 5px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip { position: relative; }
+  .chip input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; }
+  .chip span { display: inline-block; padding: 4px 12px; border-radius: 99px; border: 1px solid var(--line-2); font-size: 13.5px;
+               font-weight: 600; color: var(--text-2); background: var(--surface); }
+  .chip input:checked + span { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+  .chip input:checked + span::before { content: "\2713\00a0"; }
+  .chip input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .bench-opts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 14px; }
+  .plan { margin: 12px 0 0; font-size: 14px; color: var(--text-2); }
+  .plan b { color: var(--text); }
+  .tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 14px; }
+  .tag { padding: 3px 10px; border-radius: 6px; background: var(--surface-2); border: 1px solid var(--line); font-size: 13px; font-weight: 600; }
+  .tag.main { background: var(--accent-soft); border-color: transparent; color: var(--accent); }
+  @media (max-width: 560px) { .chip-row { grid-template-columns: 1fr; } .chip-row > span { padding-top: 0; } }
+
+  /* benchmark results */
+  .filters { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; margin-bottom: 14px; }
+  .filter { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-2); font-weight: 650; }
+  .filter .seg button { padding: 4px 11px; font-size: 13px; }
+  .filter .one { padding: 4px 11px; border-radius: 8px; background: var(--surface-2); border: 1px solid var(--line); font-weight: 600; }
+  .r-tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+  @media (max-width: 640px) { .r-tiles { grid-template-columns: 1fr; } }
+  .sub { font-size: 14px; font-weight: 700; margin: 22px 0 2px; }
+  .sub + p { margin: 0 0 10px; font-size: 13px; color: var(--muted); }
+  .rt { position: relative; }
+  .rt-key { display: flex; gap: 6px 16px; flex-wrap: wrap; font-size: 12.5px; color: var(--muted); margin-bottom: 6px; }
+  .rt-key i { display: inline-block; vertical-align: -1px; margin-right: 7px; }
+  .rt-row, .rt-axis { display: grid; grid-template-columns: 112px minmax(0, 1fr) 128px; gap: 12px; align-items: center; }
+  .rt-row { padding: 6px 0; border-radius: 6px; }
+  .rt-row:hover, .rt-row:focus-visible { background: var(--surface-2); }
+  .rt-name { font-size: 13.5px; font-weight: 650; text-align: right; }
+  .rt-track { position: relative; height: 22px; border-right: 1px solid var(--line);
+              background: linear-gradient(to right, var(--line) 1px, transparent 1px) 0 0 / 25% 100%; }
+  .rt-range { position: absolute; top: 50%; height: 2px; background: var(--accent); transform: translateY(-50%); }
+  .rt-dot, .k-dot { width: 12px; height: 12px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px var(--surface); }
+  .rt-dia, .k-dia { width: 9px; height: 9px; background: var(--surface); border: 2px solid var(--accent); transform: rotate(45deg); }
+  .rt-dot, .rt-dia { position: absolute; top: 50%; }
+  .rt-dot { transform: translate(-50%, -50%); }
+  .rt-dia { transform: translate(-50%, -50%) rotate(45deg); }
+  .rt-none { position: absolute; left: 6px; top: 50%; transform: translateY(-50%); font-size: 12.5px; color: var(--bad); }
+  .rt-val { font-size: 13px; font-variant-numeric: tabular-nums; color: var(--text-2); }
+  .rt-val b { color: var(--text); }
+  .rt-ticks { position: relative; height: 18px; font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .rt-ticks span { position: absolute; transform: translateX(-50%); }
+  .rt-ticks span:first-child { transform: none; }
+  .rt-ticks span:last-child { transform: translateX(-100%); }
+  .rt-tip { position: absolute; z-index: 5; pointer-events: none; background: var(--text); color: var(--surface); font-size: 12.5px;
+            line-height: 1.45; padding: 8px 11px; border-radius: 8px; box-shadow: 0 6px 18px rgba(0, 0, 0, .2); max-width: 320px; }
+  @media (max-width: 560px) {
+    .rt-row, .rt-axis { grid-template-columns: 74px minmax(0, 1fr) 86px; gap: 8px; }
+    .rt-name, .rt-val { font-size: 12px; }
+  }
+  .table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; font-variant-numeric: tabular-nums; }
+  th, td { padding: 8px 10px; text-align: right; white-space: nowrap; border-bottom: 1px solid var(--line); }
+  th { background: var(--surface-2); font-size: 12px; color: var(--text-2); font-weight: 700; }
+  th:first-child, td:first-child { text-align: left; }
+  tbody tr:last-child td { border-bottom: 0; }
+  tbody tr:hover td { background: var(--surface-2); }
+  td.zero { color: var(--muted); }
+  td.nz { font-weight: 700; color: var(--text); }
+  tr.stopped td { color: var(--muted); font-style: italic; }
+  td.why { white-space: normal; min-width: 260px; }
+  th.l, td.l { text-align: left; }
+  tr.open td, tbody tr.open:hover td { background: var(--bad-soft); color: var(--bad); font-weight: 600; }
+  .meter-cell { display: inline-flex; align-items: center; gap: 8px; }
+  .meter { width: 60px; height: 6px; border-radius: 9px; background: var(--surface-2); border: 1px solid var(--line); overflow: hidden; }
+  .meter i { display: block; height: 100%; background: var(--good); }
+  .meter i.warn { background: var(--warn); } .meter i.bad { background: var(--bad); }
+  details.all { margin-top: 18px; }
+  details.all summary { cursor: pointer; font-weight: 650; color: var(--accent); font-size: 14px; margin-bottom: 10px; }
+
+  .log { margin: 0; background: var(--log-bg); color: var(--log-text); border-radius: 10px; padding: 12px 14px; height: 280px; overflow: auto;
+         font: 12.5px/1.6 ui-monospace, "Cascadia Mono", Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .log .l-bad { color: #ff8f85; } .log .l-good { color: #7fe0b2; }
+
+  .toast { position: fixed; left: 50%; bottom: 20px; z-index: 30; transform: translate(-50%, 16px); opacity: 0; pointer-events: none;
+           width: max-content; max-width: min(640px, calc(100vw - 32px)); padding: 12px 16px; border-radius: 10px; font-size: 14px;
+           background: var(--surface); border: 1px solid var(--line-2); border-left: 4px solid var(--muted);
+           box-shadow: 0 10px 30px rgba(0, 0, 0, .2); transition: opacity .2s, transform .2s; cursor: pointer; }
+  .toast.show { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; }
+  .toast b { margin-right: 6px; }
+  .toast.ok { border-left-color: var(--good); } .toast.ok b { color: var(--good); }
+  .toast.refused { border-left-color: var(--bad); } .toast.refused b { color: var(--bad); }
+
+  /* justification tab */
+  .j-head { display: flex; justify-content: space-between; gap: 14px 24px; align-items: flex-start; flex-wrap: wrap; }
+  .j-head h2 { font-size: 20px; text-transform: none; letter-spacing: -.01em; color: var(--text); margin: 0 0 6px; }
+  .j-head p { margin: 0; color: var(--text-2); font-size: 14px; max-width: 780px; }
+  .j-head .note { max-width: 780px; margin-top: 12px; }
+  .j-tools { display: flex; align-items: center; gap: 12px; }
+  /* the quiet button that hides every text under the figures while presenting (removed, not blurred) */
+  .ghost { width: 28px; height: 28px; border: 0; border-radius: 7px; background: none; color: var(--muted); opacity: .3;
+           cursor: pointer; font-size: 15px; line-height: 1; }
+  .ghost:hover, .ghost:focus-visible { opacity: 1; background: var(--surface-2); }
+  .clean .fig-body, .clean .notes, .clean .j-tools .check, dialog.clean .v-text { display: none !important; }
+  .clean .fig-thumb { border-bottom: 0; }
+  .fig-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+  @media (max-width: 900px) { .fig-grid { grid-template-columns: 1fr; } }
+  .fig-card { display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
+              overflow: hidden; box-shadow: var(--shadow); min-width: 0; }
+  .fig-thumb { display: block; width: 100%; padding: 10px; border: 0; border-bottom: 1px solid var(--line); background: #fff; cursor: zoom-in; }
+  .fig-thumb img { display: block; width: 100%; height: 250px; object-fit: contain; }
+  .fig-body { padding: 14px 18px 18px; font-size: 14px; color: var(--text-2); }
+  .fig-no { font-size: 12px; font-weight: 750; letter-spacing: .06em; text-transform: uppercase; color: var(--accent); }
+  .fig-body h3 { margin: 2px 0 6px; font-size: 16.5px; color: var(--text); line-height: 1.3; }
+  .fig-body p, .v-text p, #j-closing p { margin: 6px 0 0; }
+  blockquote { margin: 6px 0 0; padding: 8px 12px; border-left: 3px solid var(--accent); background: var(--surface-2);
+               border-radius: 0 8px 8px 0; color: var(--text); }
+  .notes { display: none; margin-top: 12px; padding-top: 10px; border-top: 1px dashed var(--line-2); }
+  .notes-on .notes { display: block; }
+  .notes-tag { font-size: 11.5px; font-weight: 750; letter-spacing: .07em; text-transform: uppercase; color: var(--warn); }
+  dialog.viewer { width: min(1180px, 96vw); max-height: 94vh; padding: 0; overflow: auto; border: 1px solid var(--line);
+                  border-radius: 14px; background: var(--surface); color: var(--text); box-shadow: 0 24px 64px rgba(0, 0, 0, .35); }
+  dialog.viewer::backdrop { background: rgba(8, 12, 18, .72); }
+  .v-head { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 12px;
+            padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--surface); }
+  .v-head h3 { margin: 0; font-size: 16px; }
+  .v-nav { display: flex; gap: 6px; align-items: center; flex: none; }
+  .v-nav .btn { padding: 6px 12px; }
+  .v-img { background: #fff; padding: 12px; }
+  .v-img img { display: block; width: 100%; max-height: 72vh; object-fit: contain; }
+  .v-text { padding: 12px 18px 20px; font-size: 14.5px; color: var(--text-2); }
+  @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
 </style>
 </head>
 <body>
-<h2>MCT431 Production Line - Operator</h2>
+<header class="topbar">
+  <div class="wrap bar-row">
+    <div class="brand">
+      <div class="logo" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="7" width="5" height="5" rx="1"/><rect x="10" y="7" width="5" height="5" rx="1"/>
+          <path d="M2 15h20"/><circle cx="6" cy="18.5" r="1.3"/><circle cx="12" cy="18.5" r="1.3"/><circle cx="18" cy="18.5" r="1.3"/>
+          <path d="M17.5 9.5h4m-1.6-1.6 1.6 1.6-1.6 1.6"/>
+        </svg>
+      </div>
+      <div><h1>MCT431 Production Line</h1><p>Operator console &middot; Team 10</p></div>
+    </div>
+    <div class="meta">
+      <span class="clock">Gateway clock <b id="gw-time">-</b></span>
+      <span class="clock">Live link <b id="ws" class="pill">connecting</b></span>
+      <button id="theme" class="icon-btn" type="button" aria-label="Switch between light and dark" title="Light / dark">&#9680;</button>
+    </div>
+  </div>
+  <nav class="wrap tabs" role="tablist" aria-label="Page">
+    <button class="tab" role="tab" id="t-console" aria-controls="tab-console">Console</button>
+    <button class="tab" role="tab" id="t-justification" aria-controls="tab-justification">Justification</button>
+  </nav>
+</header>
+<div id="stale" role="alert" hidden></div>
 
-<fieldset>
-  <legend>Batch settings (values given by the examiner)</legend>
-  <label>Target parts <input id="target" value="10"></label>
-  <label>Queue capacity <input id="capacity" value="3"></label>
-  <label>Cycle time (ms) <input id="cycle_ms" value="500"></label>
-  <label>Inspection time (ms) <input id="inspect_ms" value="1000"></label>
-  <label>N <input id="N" value="5"></label>
-  <label>K <input id="K" value="2"></label>
-  <div>Rule: a part FAILS when (part_id + K) mod N = 0</div>
-</fieldset>
+<main class="wrap">
+<!-- ============================================================== CONSOLE -->
+<section id="tab-console" role="tabpanel" aria-labelledby="t-console" class="stack">
+  <div class="toolbar">
+    <div class="seg" role="group" aria-label="Mode">
+      <button id="m-production" aria-pressed="true" onclick="sendCommand('mode', {mode: 'production'})">Production</button>
+      <button id="m-benchmark" aria-pressed="false" onclick="sendCommand('mode', {mode: 'benchmark'})">Benchmarking</button>
+    </div>
+    <span class="small muted">The mode can change only while Idle and no benchmark is running.</span>
+  </div>
 
-<button onclick="sendCommand('start')">Start</button>
-<button onclick="sendCommand('pause')">Pause</button>
-<button onclick="sendCommand('resume')">Resume</button>
-<button onclick="sendCommand('stop')">Stop</button>
-<span id="answer"></span>
+  <div class="grid g-status live">
+    <div class="card">
+      <h2>Line state</h2>
+      <div id="state" class="state">?</div>
+      <p id="mode-text" class="state-sub"></p>
+      <p id="fault" class="fault-msg" hidden></p>
+    </div>
+    <div class="card">
+      <h2>Connections</h2>
+      <ul class="devices">
+        <li><span><b>ESP32 A</b><small>production station &middot; USB serial</small></span><b id="A" class="pill">?</b></li>
+        <li><span><b>ESP32 B</b><small id="b_ip">inspection station &middot; Wi-Fi</small></span><b id="B" class="pill">?</b></li>
+        <li><span><b>MQTT broker</b><small>jobs, commands, status</small></span><b id="mqtt" class="pill">?</b></li>
+        <li><span><b>Laptop hotspot</b><small>Wi-Fi for ESP32 B and the operator PC</small></span><b id="hotspot" class="pill">?</b></li>
+      </ul>
+    </div>
+  </div>
 
-<p>State: <span id="state">?</span> <span id="fault" class="Fault"></span></p>
-<p>ESP32 A: <b id="A">?</b> &nbsp; ESP32 B: <b id="B">?</b> &nbsp; Laptop hotspot: <b id="hotspot">?</b> &nbsp; Live link: <b id="ws">connecting</b></p>
-<p id="counts"></p>
-<p>Queue: <span id="queue"></span> &nbsp; At inspection: <span id="inspecting"></span></p>
-<p>Last batch report: <span id="report">none yet</span></p>
-<pre id="log"></pre>
+  <!-- ---------------------------------------------------------- production mode -->
+  <div id="production" class="stack">
+    <div class="grid g-2">
+      <div class="card">
+        <h2>Batch settings <span class="aside muted">&middot; values given by the examiner</span></h2>
+        <div class="form-grid">
+          <label class="field">Target parts<span class="input"><input id="target" value="10" inputmode="numeric"></span><small>1 to 1000</small></label>
+          <label class="field">Queue capacity<span class="input"><input id="capacity" value="3" inputmode="numeric"></span><small>1 to 100</small></label>
+          <label class="field">Cycle time<span class="input unit"><input id="cycle_ms" value="500" inputmode="numeric"><em>ms</em></span><small>50 to 60000</small></label>
+          <label class="field">Inspection time<span class="input unit"><input id="inspect_ms" value="1000" inputmode="numeric"><em>ms</em></span><small>0 to 60000</small></label>
+          <label class="field">N<span class="input"><input id="N" value="5" inputmode="numeric"></span><small>1 to 10000</small></label>
+          <label class="field">K<span class="input"><input id="K" value="2" inputmode="numeric"></span><small>0 to 10000</small></label>
+        </div>
+        <div class="rule">Rule: a part <b>FAILS</b> when (part_id + K) mod N = 0<span id="rule-eg"></span></div>
+        <div class="actions">
+          <button class="btn primary" onclick="sendCommand('start')">&#9654; Start</button>
+          <button class="btn" onclick="sendCommand('pause')">&#10074;&#10074; Pause</button>
+          <button class="btn" onclick="sendCommand('resume')">&#8635; Resume</button>
+          <button class="btn danger" onclick="sendCommand('stop')">&#9632; Stop</button>
+        </div>
+      </div>
+
+      <div class="card live">
+        <h2>Current batch</h2>
+        <div id="batch-empty" class="empty">No batch running. Set the values and press Start.</div>
+        <div id="batch-info" hidden>
+          <div class="prog-head first"><span id="bt-title"></span><b id="bt-made"></b></div>
+          <div class="bar"><i id="bt-made-bar"></i></div>
+          <div class="prog-head"><span>Inspected</span><b id="bt-insp"></b></div>
+          <div class="bar"><i id="bt-insp-bar"></i></div>
+          <div class="kpis">
+            <div class="kpi"><span>Made</span><b id="k-made"></b></div>
+            <div class="kpi"><span>Accepted</span><b id="k-acc"></b></div>
+            <div class="kpi"><span>Rejected</span><b id="k-rej"></b></div>
+            <div class="kpi" id="k-faults-box"><span>Faults</span><b id="k-faults"></b></div>
+          </div>
+          <div class="flow">
+            <div><div class="flow-label">Queue <span id="queue-count"></span></div><div id="queue" class="slots"></div></div>
+            <div class="flow-arrow" aria-hidden="true">&rarr;</div>
+            <div><div class="flow-label">At inspection (ESP32 B)</div><div id="inspecting" class="station">-</div></div>
+          </div>
+          <p id="bt-settings" class="settings-line"></p>
+        </div>
+      </div>
+    </div>
+
+    <div class="card live">
+      <h2>Last batch report</h2>
+      <div id="report"><div class="empty">No batch has finished yet.</div></div>
+    </div>
+
+    <div class="card live">
+      <div class="card-head"><h2>Fault history</h2><span class="small muted">what went wrong, when, and for how long &middot; newest first, the last 20 since the gateway started</span></div>
+      <div id="faults"><div class="empty">No fault since the gateway started.</div></div>
+    </div>
+  </div>
+
+  <!-- ---------------------------------------------------------- benchmark mode -->
+  <div id="benchmark" class="stack" hidden>
+    <div class="grid g-2">
+      <div class="card" id="bench-plan">
+        <h2>Benchmark plan</h2>
+        <div class="chip-row"><span>Protocols</span><div id="b-protocols" class="chips"></div></div>
+        <div class="chip-row"><span>Payload</span><div id="b-sizes" class="chips"></div></div>
+        <div class="chip-row"><span>Rate</span><div id="b-rates" class="chips"></div></div>
+        <div class="chip-row"><span>Test type</span><div id="b-faults" class="chips"></div></div>
+        <div class="bench-opts">
+          <label class="field">Repetitions<span class="input"><input id="b-reps" value="3" inputmode="numeric"></span><small>1 to 10</small></label>
+          <label class="field">Messages per run<span class="input"><input id="b-messages" value="500" inputmode="numeric"></span><small>10 to 5000</small></label>
+        </div>
+        <label class="check" title="A run counts as done only if it finished (not stopped) with the same messages per run">
+          <input type="checkbox" id="b-resume" checked>
+          <span>Skip runs already done <span class="muted small">(finished, same messages per run)</span></span></label>
+        <p id="b-plan" class="plan"></p>
+        <div class="actions">
+          <button class="btn primary" onclick="benchStart()">&#9654; Run</button>
+          <button class="btn danger" onclick="sendCommand('bench_stop')">&#9632; Stop</button>
+        </div>
+      </div>
+
+      <div class="card live">
+        <div class="card-head"><h2>Progress</h2><span id="bp-state" class="pill">idle</span></div>
+        <div class="prog-head first"><span>Runs</span><b id="b-progress">-</b></div>
+        <div class="bar"><i id="bp-bar"></i></div>
+        <div id="bp-current" hidden>
+          <div id="bp-tags" class="tags"></div>
+          <div class="prog-head"><span>This run</span><b id="bp-sent"></b></div>
+          <div class="bar"><i id="bp-run-bar"></i></div>
+        </div>
+        <p class="small muted" style="margin:14px 0 0">Each run sends the test records at the chosen rate and checks every answer
+          (sequence number, CRC-16, 1 s deadline). The results card below fills in as each run ends.</p>
+      </div>
+    </div>
+
+    <div class="card live" id="b-results">
+      <div class="card-head"><h2>Results of the last benchmark</h2><span id="r-status" class="pill">none yet</span></div>
+      <p id="r-meta" class="small muted" style="margin:-4px 0 0"></p>
+      <p id="r-sim" class="note warn" hidden><b>Simulator data.</b> These numbers come from <code>simulator.py</code>, not from the
+        ESP32 boards: practice only, never report them as measurements.</p>
+      <div id="r-skipped" class="note bad" hidden></div>
+      <div id="r-body" style="margin-top:14px"></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-head"><h2>Event log</h2><span class="small muted">the last 20 events from the gateway (full log in logs/)</span></div>
+    <pre id="log" class="log live"></pre>
+  </div>
+</section>
+
+<!-- ============================================================== JUSTIFICATION -->
+<section id="tab-justification" role="tabpanel" aria-labelledby="t-justification" class="stack" hidden>
+  <div class="card j-head">
+    <div>
+      <h2>Why we chose what we chose</h2>
+      <p>Each figure is drawn by <code>justification/make_figures.py</code> from our own benchmark results and logs only.
+         Click a figure to show it full size; the arrow keys go to the next one.</p>
+      <p id="j-date" class="note warn notes"></p>
+    </div>
+    <div class="j-tools">
+      <label class="check" style="margin:0"><input type="checkbox" id="j-notes"><span><b>Speaker notes</b>
+        <span class="muted small">(what to say, likely questions, honest limits)</span></span></label>
+      <button id="j-clean" class="ghost" type="button" aria-pressed="false" aria-label="Hide the text under the figures"
+              title="Hide the text under the figures">&para;</button>
+    </div>
+  </div>
+  <div id="j-grid" class="fig-grid"><div class="empty">Loading the figures...</div></div>
+  <div id="j-closing" class="card notes" hidden></div>
+</section>
+</main>
+
+<dialog id="viewer" class="viewer" aria-labelledby="v-title">
+  <div class="v-head">
+    <div><div id="v-no" class="fig-no"></div><h3 id="v-title"></h3></div>
+    <div class="v-nav">
+      <button class="btn" id="v-prev" aria-label="Previous figure">&larr;</button>
+      <span id="v-count" class="small muted"></span>
+      <button class="btn" id="v-next" aria-label="Next figure">&rarr;</button>
+      <button class="btn" id="v-close" aria-label="Close">&#10005;</button>
+    </div>
+  </div>
+  <div class="v-img"><img id="v-img" alt=""></div>
+  <div id="v-text" class="v-text"></div>
+</dialog>
+
+<div id="answer" class="toast" role="status" aria-live="polite" title="Click to hide"></div>
 
 <script>
 const $ = (id) => document.getElementById(id);
-let nextCmdId = Date.now();   // every command gets a new, unique id
+const esc = (v) => String(v ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+const pct = (part, whole) => (whole ? Math.min(100, Math.max(0, 100 * part / whole)) : 0);
+
+// Every command gets a new, unique id: 1e9 + tenths of a second since 2026 (always growing). The gateway sends it
+// unchanged to ESP32 A and B, which keep ids in 32 bits (DESIGN.md section 3).
+let lastCmdId = 0;
+const newCmdId = () => (lastCmdId = Math.max(lastCmdId + 1, 1e9 + Math.floor((Date.now() - Date.UTC(2026, 0, 1)) / 100)));
+
+const NAMES = { serial: "Serial (USB)", tcp: "TCP", udp: "UDP", mqtt0: "MQTT QoS 0", mqtt1: "MQTT QoS 1", modbus: "Modbus TCP" };
+const faultName = (f) => (f === "none" ? "normal" : f);
+
+// build the benchmark check boxes (the values are what the gateway expects; only the labels are friendlier)
+const CHOICES = {"b-protocols": ["serial", "tcp", "udp", "mqtt0", "mqtt1", "modbus"], "b-sizes": [16, 64, 128],
+                 "b-rates": [10, 50], "b-faults": ["none", "omit", "duplicate", "corrupt", "disconnect"]};
+const LABEL = {"b-protocols": (v) => NAMES[v], "b-sizes": (v) => v + " B", "b-rates": (v) => v + " msg/s",
+               "b-faults": (v) => (v === "none" ? "none (normal)" : v)};
+for (const [box, values] of Object.entries(CHOICES))
+  $(box).innerHTML = values.map(v => `<label class="chip"><input type="checkbox" value="${v}" ${box === "b-faults" && v !== "none" ? "" : "checked"}><span>${LABEL[box](v)}</span></label>`).join("");
+const ticked = (box) => [...$(box).querySelectorAll("input:checked")].map(i => i.value);
+
+function planText() {   // how many runs the ticked boxes make (before skipping runs already done)
+  const reps = parseInt($("b-reps").value, 10), msgs = parseInt($("b-messages").value, 10);
+  const runs = Object.keys(CHOICES).reduce((n, box) => n * ticked(box).length, 1) * (reps || 0);
+  $("b-plan").innerHTML = runs ? `This plan: <b>${runs} run${runs > 1 ? "s" : ""}</b> &times; <b>${msgs || "?"} messages</b>`
+    + ($("b-resume").checked ? " (runs already done are skipped)" : "") : "Tick at least one box in every row.";
+}
+$("bench-plan").addEventListener("input", planText);
+planText();
+
+function ruleText() {   // a worked example of the examiner's rule, from the N and K typed in
+  const n = Number($("N").value), k = Number($("K").value), ids = [];
+  if (Number.isInteger(n) && Number.isInteger(k) && n >= 1 && k >= 0)
+    for (let id = 1; ids.length < 4; id++) if ((id + k) % n === 0) ids.push(id);
+  $("rule-eg").textContent = ids.length ? `With N = ${n} and K = ${k}: part ids ${ids.join(", ")}, ... fail (1 part in ${n}).` : "";
+}
+for (const id of ["N", "K"]) $(id).addEventListener("input", ruleText);
+ruleText();
+
+// the gateway's answer to a command, shown at the bottom of the screen
+let toastTimer;
+function toast(kind, title, text) {
+  const t = $("answer");
+  t.innerHTML = (title ? `<b>${esc(title)}</b>` : "") + esc(text);
+  t.className = "toast show " + kind;
+  clearTimeout(toastTimer);
+  if (kind !== "pending") toastTimer = setTimeout(() => t.classList.remove("show"), 12000);
+}
+$("answer").onclick = () => $("answer").classList.remove("show");
 
 // HTTP: send a command, show the gateway's answer
-async function sendCommand(action) {
-  const body = { cmd_id: nextCmdId++ };
+async function sendCommand(action, extra = {}) {
+  const body = { cmd_id: newCmdId(), ...extra };
   if (action === "start")
     for (const f of ["target", "capacity", "cycle_ms", "inspect_ms", "N", "K"]) body[f] = $(f).value;
-  $("answer").textContent = action + " ...";
+  toast("pending", "", action + " ...");
   try {
     const r = await fetch("/api/" + action, { method: "POST", body: JSON.stringify(body) });
     const a = await r.json();
-    $("answer").textContent = (a.ok ? "OK: " : "REFUSED: ") + a.message;
+    toast(a.ok ? "ok" : "refused", a.ok ? "OK:" : "REFUSED:", a.message);
   } catch (e) {
-    $("answer").textContent = "gateway not reachable";
+    toast("refused", "", "gateway not reachable");
   }
 }
 
-// WebSocket: the gateway pushes the status twice a second
-function connect() {
-  const ws = new WebSocket("ws://" + location.host + "/ws");
-  ws.onopen = () => { $("ws").textContent = "live"; $("ws").className = "on"; };
-  ws.onclose = () => { $("ws").textContent = "lost, retrying"; $("ws").className = "off"; setTimeout(connect, 1000); };
-  ws.onmessage = (e) => show(JSON.parse(e.data));
+function benchStart() {
+  sendCommand("bench_start", { protocols: ticked("b-protocols"), sizes: ticked("b-sizes"), rates: ticked("b-rates"),
+    faults: ticked("b-faults"), reps: $("b-reps").value, messages: $("b-messages").value, resume: $("b-resume").checked });
 }
 
-function show(s) {
-  $("state").textContent = s.state;
-  $("state").className = s.state;
-  $("fault").textContent = s.fault;
-  for (const d of ["A", "B"]) { $(d).textContent = s[d] ? "online" : "offline"; $(d).className = s[d] ? "on" : "off"; }
-  $("hotspot").textContent = s.hotspot ? "on (192.168.137.1)" : "OFF";
-  $("hotspot").className = s.hotspot ? "on" : "off";
-  const b = s.batch;
-  $("counts").textContent = b
-    ? `Batch ${b.no}: parts ${b.first}..${b.last} | produced ${b.produced}/${b.target} | accepted ${b.accepted} | rejected ${b.rejected}`
-      + ` | cycle ${b.cycle_ms} ms, inspection ${b.inspect_ms} ms, N=${b.N}, K=${b.K}`
-    : "No batch running";
-  $("queue").textContent = b ? `[${s.queue.join(", ")}] (${s.queue.length}/${b.capacity})` : "-";
-  $("inspecting").textContent = s.inspecting ?? "-";
-  if (s.report) $("report").textContent = JSON.stringify(s.report);
-  $("log").textContent = s.log.join("\n");
-  $("log").scrollTop = $("log").scrollHeight;
+// WebSocket: the gateway pushes the status twice a second
+let lastUpdate = 0;   // when the last status arrived (this browser's own clock)
+function connect() {
+  const ws = new WebSocket("ws://" + location.host + "/ws");
+  ws.onopen = () => { $("ws").textContent = "live"; $("ws").className = "pill on"; };
+  ws.onclose = () => { $("ws").textContent = "lost, retrying"; $("ws").className = "pill off"; setTimeout(connect, 1000); };
+  ws.onmessage = (e) => { lastUpdate = Date.now(); show(JSON.parse(e.data)); };
 }
+
+// Stale data (requirement IX): no status for 3 s (gateway closed, frozen or link lost) -> the values on the
+// page are old. Grey them out and say so, instead of letting them look current.
+setInterval(() => {
+  const quiet = (Date.now() - lastUpdate) / 1000, stale = quiet > 3;
+  $("stale").hidden = !stale;
+  $("stale").textContent = !stale ? "" : lastUpdate
+    ? `NOT LIVE: no update from the gateway for ${quiet.toFixed(0)} s - the values below are old`
+    : "NOT LIVE: no status from the gateway yet";
+  document.body.classList.toggle("stale", stale);
+}, 500);
+
+const onoff = (id, value, text) => { $(id).textContent = text; $(id).className = "pill " + (value ? "on" : "off"); };
+
+function show(s) {
+  const bench = s.mode === "benchmark";
+  $("m-production").setAttribute("aria-pressed", !bench);
+  $("m-benchmark").setAttribute("aria-pressed", bench);
+  $("production").hidden = bench;
+  $("benchmark").hidden = !bench;
+  $("mode-text").textContent = bench ? "Benchmarking mode" : "Production mode";
+  $("gw-time").textContent = s.time ?? "?";
+  $("state").textContent = s.state;
+  $("state").className = "state " + s.state;
+  $("fault").hidden = !s.fault;
+  $("fault").textContent = s.fault && s.batch
+    ? s.fault + " - the batch continues by itself when both stations answer again (Stop ends it)" : s.fault;
+  for (const d of ["A", "B"]) onoff(d, s[d], s[d] ? "online" : "offline");
+  $("b_ip").textContent = "inspection station · Wi-Fi" + (s.b_ip ? ` · ${s.b_ip}` : "");
+  onoff("mqtt", s.mqtt, s.mqtt ? "connected" : "not connected");
+  onoff("hotspot", s.hotspot, s.hotspot ? "on (192.168.137.1)" : "OFF");
+  showBatch(s);
+  showReport(s.report);
+  showFaults(s.faults);
+  showBench(s.bench);
+  showLog(s.log);
+}
+
+function showBatch(s) {
+  const b = s.batch;
+  $("batch-empty").hidden = !!b;
+  $("batch-info").hidden = !b;
+  if (!b) return;
+  const inspected = b.accepted + b.rejected;
+  $("bt-title").textContent = `Batch ${b.no} · parts ${b.first} to ${b.last}`;
+  $("bt-made").textContent = `${b.produced} of ${b.target} made`;
+  $("bt-made-bar").style.width = pct(b.produced, b.target) + "%";
+  $("bt-insp").textContent = `${inspected} of ${b.target}`;
+  $("bt-insp-bar").style.width = pct(inspected, b.target) + "%";
+  $("k-made").textContent = b.produced;
+  $("k-acc").textContent = b.accepted;
+  $("k-rej").textContent = b.rejected;
+  $("k-faults").textContent = b.faults;
+  $("k-faults-box").className = "kpi" + (b.faults ? " warn" : "");
+  const q = s.queue, empty = Math.max(0, Math.min(b.capacity, 24) - q.length);   // draw at most 24 places
+  $("queue").innerHTML = q.map(id => `<span class="slot full">${esc(id)}</span>`).join("") + '<span class="slot"></span>'.repeat(empty);
+  $("queue-count").textContent = `(${q.length} of ${b.capacity})`;
+  $("inspecting").textContent = s.inspecting ?? "-";
+  $("inspecting").className = "station" + (s.inspecting != null ? " busy" : "");
+  $("bt-settings").textContent = `cycle ${b.cycle_ms} ms · inspection ${b.inspect_ms} ms · N = ${b.N} · K = ${b.K}`;
+}
+
+let lastReport = "";
+function showReport(r) {
+  const key = JSON.stringify(r);
+  if (key === lastReport) return;
+  lastReport = key;
+  if (!r) { $("report").innerHTML = '<div class="empty">No batch has finished yet.</div>'; return; }
+  const items = [["Batch", r.batch], ["Result", r.result], ["Made", `${r.produced} of ${r.target}`], ["Inspected", r.inspected],
+                 ["Accepted", r.accepted], ["Rejected", r.rejected], ["Faults", r.faults], ["Time in Fault", `${r.time_in_fault_s} s`]];
+  $("report").innerHTML = '<div class="report">' + items.map(([k, v]) => `<div class="kpi"><span>${k}</span><b>${esc(v)}</b></div>`).join("") + "</div>";
+}
+
+// Fault history: one row per fault. A fault that is still going on is red and its duration keeps counting.
+const duration = (s) => s < 60 ? s.toFixed(1) + " s" : `${Math.floor(s / 60)} min ${String(Math.floor(s % 60)).padStart(2, "0")} s`;
+let lastFaults = "";
+function showFaults(list = []) {
+  const key = JSON.stringify(list);
+  if (key === lastFaults) return;
+  lastFaults = key;
+  if (!list.length) { $("faults").innerHTML = '<div class="empty">No fault since the gateway started.</div>'; return; }
+  $("faults").innerHTML = '<div class="table-wrap"><table><thead><tr><th>What happened</th><th>Batch</th><th>Started</th>'
+    + '<th>Ended</th><th>Duration</th><th class="l">How it ended</th></tr></thead><tbody>'
+    + list.map(f => `<tr${f.end ? "" : ' class="open"'}><td class="why">${esc(f.reason)}</td><td>${esc(f.batch)}</td>`
+      + `<td>${esc(f.start)}</td><td>${f.end ? esc(f.end) : "still in Fault"}</td><td>${duration(f.duration_s)}</td>`
+      + `<td class="l">${f.end ? esc(f.how) : "waits for both stations to answer"}</td></tr>`).join("")
+    + "</tbody></table></div>";
+}
+
+let lastLog = "";
+function showLog(lines) {
+  const text = lines.join("\n");
+  if (text === lastLog) return;
+  lastLog = text;
+  const el = $("log"), atEnd = el.scrollHeight - el.scrollTop - el.clientHeight < 40;   // don't jump while the operator reads
+  el.innerHTML = lines.map(l => {
+    const cls = /REFUSED|REJECTED|FAULT|Fault|offline|did not|lost|error/.test(l) ? "l-bad"
+      : /COMPLETION|REPORT|finished|recovered|ready/.test(l) ? "l-good" : "";
+    return cls ? `<span class="${cls}">${esc(l)}</span>` : esc(l);
+  }).join("\n");
+  if (atEnd) el.scrollTop = el.scrollHeight;
+}
+
+// ------------------------------------------------------------------ benchmark progress and results
+let wasRunning = false;
+function showBench(bs) {
+  const p = bs.progress, plan = bs.plan, frac = p && p.of ? p.sent / p.of : 0;
+  $("bp-state").textContent = bs.running ? "running" : "idle";
+  $("bp-state").className = "pill" + (bs.running ? " on" : "");
+  $("b-progress").textContent = bs.running && p ? `run ${plan.done + 1} of ${plan.total}`
+    : bs.running ? "starting" : plan.total ? `${plan.done} of ${plan.total} runs done` : "no benchmark run yet";
+  $("bp-bar").style.width = pct(plan.done + (bs.running ? frac : 0), plan.total) + "%";
+  $("bp-current").hidden = !(bs.running && p);
+  if (bs.running && p) {
+    $("bp-tags").innerHTML = [NAMES[p.protocol] ?? p.protocol, p.payload + " B", p.rate + " msg/s", "repetition " + p.repetition, faultName(p.fault)]
+      .map((t, i) => `<span class="tag${i ? "" : " main"}">${esc(t)}</span>`).join("");
+    $("bp-sent").textContent = `${p.sent} of ${p.of} sent · ${p.answered} answered`;
+    $("bp-run-bar").style.width = pct(p.sent, p.of) + "%";
+  }
+  if (wasRunning && !bs.running) toast("ok", "Benchmark finished:", "the results are in the Results card.");
+  wasRunning = bs.running;
+  const key = [bs.started, bs.results, bs.finished].join("|");   // fetch the full results only when they change
+  if (key !== resultsKey) loadResults(key);
+}
+
+let results = null, resultsKey = null, groups = [];
+const filt = {};
+async function loadResults(key) {
+  resultsKey = key;
+  try {
+    const r = await fetch("/bench/results", { cache: "no-store" });
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    results = await r.json();
+  } catch (e) { return; }
+  renderResults();
+}
+
+const n2 = (v) => (v == null || v === "" ? "-" : Number(v).toFixed(2));
+const n1 = (v) => (v == null || v === "" ? "-" : Number(v).toFixed(1));
+const mean = (vals) => { const v = vals.filter(x => x != null && x !== ""); return v.length ? v.reduce((a, b) => a + Number(b), 0) / v.length : null; };
+const total = (rows, k) => rows.reduce((a, r) => a + (Number(r[k]) || 0), 0);
+const niceMax = (m) => { const e = 10 ** Math.floor(Math.log10(m)); return [1, 2, 2.5, 5, 10].map(f => f * e).find(v => v >= m); };
+const count = (v) => `<td class="${v ? "nz" : "zero"}">${v}</td>`;
+function meter(valid, sent) {
+  const p = sent ? 100 * valid / sent : 0, cls = p >= 99.95 ? "" : p >= 95 ? "warn" : "bad";
+  return `<span class="meter-cell"><span class="meter"><i class="${cls}" style="width:${p}%"></i></span>${p.toFixed(1)} %</span>`;
+}
+
+function renderResults() {
+  const res = results || {}, R = res.results || [];
+  $("r-sim").hidden = !res.sim;
+  $("r-status").textContent = !res.started ? "none yet" : !res.finished ? "running: results so far"
+    : res.stopped ? "stopped by the operator" : "finished";
+  $("r-status").className = "pill" + (!res.started ? "" : res.finished && res.stopped ? " warn" : " on");
+  $("r-meta").textContent = res.started ? `${R.length} of ${res.planned} runs · ${res.messages} messages per run · started ${res.started}`
+    + (res.finished ? ` · ended ${res.finished}` : "") + ` · saved in ${res.dir}/summary.csv` : "";
+  const skipped = res.skipped || [];
+  $("r-skipped").hidden = !skipped.length;
+  $("r-skipped").innerHTML = skipped.length ? "<b>Runs skipped because of an error:</b><br>" + skipped.map(esc).join("<br>") : "";
+  groups = [];
+  if (!R.length) {
+    $("r-body").innerHTML = `<div class="empty">${res.started && !res.finished ? "The first run is still going. Its results appear here when it ends."
+      : "No benchmark results since the gateway started. Tick the boxes above and press Run: the results appear here as each run ends."}</div>`;
+    return;
+  }
+  // filters: one payload, rate and test type at a time, so like is compared with like
+  const dims = [["payload_bytes", "Payload", (v) => v + " B"], ["rate_requested", "Rate", (v) => v + " msg/s"], ["fault", "Test type", faultName]];
+  let html = '<div class="filters">';
+  for (const [k, label, fmt] of dims) {
+    const vals = [...new Set(R.map(r => r[k]))].sort((a, b) => (k === "fault" ? CHOICES["b-faults"].indexOf(a) - CHOICES["b-faults"].indexOf(b) : a - b));
+    if (!vals.includes(filt[k])) filt[k] = vals[0];
+    html += `<div class="filter">${label}` + (vals.length > 1
+      ? `<div class="seg" role="group" aria-label="${label}">` + vals.map(v => `<button data-k="${k}" data-v="${esc(v)}" aria-pressed="${v === filt[k]}">${esc(fmt(v))}</button>`).join("") + "</div>"
+      : `<span class="one">${esc(fmt(vals[0]))}</span>`) + "</div>";
+  }
+  html += "</div>";
+  const picked = R.filter(r => dims.every(([k]) => r[k] === filt[k]));
+  const done = picked.filter(r => r.completed !== "no"), stopped = picked.length - done.length;
+  groups = CHOICES["b-protocols"].map(p => {
+    const rs = done.filter(r => r.protocol === p);
+    if (!rs.length) return null;
+    return { p, n: rs.length, sent: total(rs, "sent"), valid: total(rs, "valid_responses"),
+             median: mean(rs.map(r => r.rtt_median_ms)), p95: mean(rs.map(r => r.rtt_p95_ms)), avg: mean(rs.map(r => r.rtt_mean_ms)),
+             std: mean(rs.map(r => r.rtt_std_ms)), jitter: mean(rs.map(r => r.jitter_ms)), goodput: mean(rs.map(r => r.goodput_Bps)),
+             rate: mean(rs.map(r => r.rate_achieved)), missing: total(rs, "missing"), late: total(rs, "late"),
+             duplicate: total(rs, "duplicate"), corrupted: total(rs, "corrupted"), gaps: total(rs, "gaps_detected"),
+             omitted: total(rs, "omitted"), recovery: mean(rs.map(r => r.recovery_s)) };
+  }).filter(Boolean);
+
+  if (groups.length) {
+    const timed = groups.filter(g => g.median != null);
+    const best = (k) => timed.reduce((a, g) => (a && a[k] <= g[k] ? a : g), null);
+    const fast = best("median"), steady = best("p95");
+    const sent = groups.reduce((a, g) => a + g.sent, 0), valid = groups.reduce((a, g) => a + g.valid, 0);
+    html += '<div class="r-tiles">'
+      + `<div class="kpi"><span>Fastest median round trip</span><b>${fast ? NAMES[fast.p] : "-"}</b><small>${fast ? n2(fast.median) + " ms" : "no valid answers"}</small></div>`
+      + `<div class="kpi"><span>Lowest 95th percentile</span><b>${steady ? NAMES[steady.p] : "-"}</b><small>${steady ? n2(steady.p95) + " ms: 95 % of answers came faster" : ""}</small></div>`
+      + `<div class="kpi"><span>Valid answers</span><b>${valid} of ${sent}</b><small>${pct(valid, sent).toFixed(1)} % in time and unharmed</small></div></div>`;
+
+    // chart: one row per protocol, dot = median, diamond = 95th percentile (read like justification figure 02)
+    const max = niceMax(Math.max(1, ...timed.map(g => g.p95 ?? g.median)));
+    const x = (v) => (100 * v / max).toFixed(2);
+    html += `<div class="sub">Round-trip time per protocol</div><p>A shorter line means steadier timing.${groups.some(g => g.n > 1) ? " Each value is the mean over the repetitions." : ""} Hover over a row, or tab to it, for more.</p>`
+      + '<div class="rt"><div class="rt-key"><span><i class="k-dot"></i>median (half the answers were faster)</span><span><i class="k-dia"></i>95th percentile</span></div>'
+      + groups.map((g, i) => `<div class="rt-row" tabindex="0" data-i="${i}" aria-label="${NAMES[g.p]}: median ${n2(g.median)} ms, 95th percentile ${n2(g.p95)} ms">`
+        + `<span class="rt-name">${NAMES[g.p]}</span><div class="rt-track">`
+        + (g.median == null ? '<span class="rt-none">no valid answers</span>'
+          : `<i class="rt-range" style="left:${x(g.median)}%;width:${x(Math.max(0, (g.p95 ?? g.median) - g.median))}%"></i>`
+            + `<i class="rt-dia" style="left:${x(g.p95 ?? g.median)}%"></i><i class="rt-dot" style="left:${x(g.median)}%"></i>`)
+        + `</div><span class="rt-val">${g.median == null ? "-" : `<b>${n1(g.median)}</b> / ${n1(g.p95)} ms`}</span></div>`).join("")
+      + `<div class="rt-axis"><span></span><div class="rt-ticks">${[0, 1, 2, 3, 4].map(i => `<span style="left:${i * 25}%">${+(max * i / 4).toFixed(2)}</span>`).join("")}</div><span class="rt-val">ms</span></div>`
+      + '<div id="rt-tip" class="rt-tip" hidden></div></div>';
+
+    // table: the same protocols with every measure
+    const rec = groups.some(g => g.recovery != null), omit = groups.some(g => g.omitted);
+    html += `<div class="sub">Comparison</div><p>Timing columns are means over the repetitions; counts are totals.${stopped ? ` ${stopped} run${stopped > 1 ? "s" : ""} stopped early ${stopped > 1 ? "are" : "is"} left out (see every run below).` : ""}</p>`
+      + '<div class="table-wrap"><table><thead><tr><th>Protocol</th><th>Runs</th><th>Valid answers</th><th>Median ms</th><th>p95 ms</th>'
+      + '<th>Jitter ms</th><th>Goodput B/s</th><th>Rate achieved</th><th>Missing</th><th>Late</th><th>Duplicate</th><th>Corrupted</th>'
+      + `<th>Gaps found</th>${omit ? "<th>Omitted (test)</th>" : ""}${rec ? "<th>Recovery s</th>" : ""}</tr></thead><tbody>`
+      + groups.map(g => `<tr><td><b>${NAMES[g.p]}</b></td><td>${g.n}</td><td>${meter(g.valid, g.sent)} <span class="muted">${g.valid}/${g.sent}</span></td>`
+        + `<td>${n2(g.median)}</td><td>${n2(g.p95)}</td><td>${n2(g.jitter)}</td><td>${n1(g.goodput)}</td><td>${n1(g.rate)} /s</td>`
+        + count(g.missing) + count(g.late) + count(g.duplicate) + count(g.corrupted) + count(g.gaps)
+        + (omit ? count(g.omitted) : "") + (rec ? `<td>${g.recovery == null ? "-" : g.recovery.toFixed(3)}</td>` : "") + "</tr>").join("")
+      + "</tbody></table></div>";
+  } else {
+    html += '<div class="empty">The runs for this choice were all stopped early. They are listed below.</div>';
+  }
+
+  // every run, as saved in summary.csv
+  const cols = [["time", "Time", (v) => String(v ?? "").slice(11)], ["protocol", "Protocol", (v) => NAMES[v] ?? v], ["payload_bytes", "Payload B"],
+                ["rate_requested", "Rate"], ["rate_achieved", "Achieved"], ["repetition", "Rep"], ["fault", "Test", faultName],
+                ["completed", "Completed"], ["sent", "Sent"], ["valid_responses", "Valid"], ["success_pct", "Valid %"],
+                ["rtt_median_ms", "Median ms"], ["rtt_p95_ms", "p95 ms"], ["rtt_mean_ms", "Mean ms"], ["jitter_ms", "Jitter ms"],
+                ["goodput_Bps", "Goodput B/s"], ["missing", "Missing"], ["late", "Late"], ["duplicate", "Dup"], ["corrupted", "Corrupt"],
+                ["gaps_detected", "Gaps"], ["recovery_s", "Recovery s"]];
+  const open = $("r-all") ? $("r-all").open : false;
+  html += `<details class="all" id="r-all"${open ? " open" : ""}><summary>Every run of this benchmark (${R.length})</summary><div class="table-wrap"><table>`
+    + "<thead><tr>" + cols.map(c => `<th>${c[1]}</th>`).join("") + "</tr></thead><tbody>"
+    + R.map(r => `<tr class="${r.completed === "no" ? "stopped" : ""}">` + cols.map(([k, , f]) => `<td>${esc(f ? f(r[k]) : r[k] ?? "-")}</td>`).join("") + "</tr>").join("")
+    + "</tbody></table></div></details>";
+  $("r-body").innerHTML = html;
+}
+
+$("r-body").addEventListener("click", (e) => {    // filter buttons
+  const b = e.target.closest("button[data-k]");
+  if (!b) return;
+  const k = b.dataset.k;
+  filt[k] = k === "fault" ? b.dataset.v : Number(b.dataset.v);
+  renderResults();
+});
+function rtTip(e) {   // the chart's hover / focus label
+  const tip = $("rt-tip"), row = e.target.closest(".rt-row");
+  if (!tip) return;
+  if (!row || e.type === "mouseout" || e.type === "focusout") { tip.hidden = true; return; }
+  const g = groups[row.dataset.i];
+  tip.innerHTML = `<b>${NAMES[g.p]}</b> · ${filt.payload_bytes} B · ${filt.rate_requested} msg/s · ${esc(faultName(filt.fault))}<br>`
+    + `median ${n2(g.median)} ms · 95th percentile ${n2(g.p95)} ms<br>mean ${n2(g.avg)} ms · std ${n2(g.std)} ms · jitter ${n2(g.jitter)} ms<br>`
+    + `${g.valid} of ${g.sent} valid · ${g.n} run${g.n > 1 ? "s" : ""}`;
+  tip.hidden = false;
+  tip.style.top = row.offsetTop + row.offsetHeight + 4 + "px";
+  tip.style.left = Math.max(0, Math.min(row.offsetWidth - tip.offsetWidth, row.querySelector(".rt-track").offsetLeft)) + "px";
+}
+for (const ev of ["mouseover", "mouseout", "focusin", "focusout"]) $("r-body").addEventListener(ev, rtTip);
+
+// ------------------------------------------------------------------ justification tab
+// The figures and the text come from the justification/ folder, so the page always matches the files.
+const inline = (t) => esc(t).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/\*(.+?)\*/g, "<i>$1</i>").replace(/`(.+?)`/g, "<code>$1</code>");
+function parseSay(src) {
+  const [intro, ...parts] = src.replace(/\r/g, "").split(/^## /m);
+  const sections = parts.map(part => {
+    const nl = part.indexOf("\n"), title = part.slice(0, nl).trim(), m = title.match(/^(\d\d)\s*·\s*(.*)$/);
+    const sec = { no: m ? m[1] : "", name: m ? m[2] : title, img: null, main: [], notes: [] };
+    for (const para of part.slice(nl + 1).split(/\n\s*\n/)) {
+      const p = para.trim();
+      if (!p || p === "---") continue;
+      const img = p.match(/^!\[[^\]]*\]\((?:figures\/)?([^)\s]+)\)$/);
+      if (img) { sec.img = img[1]; continue; }
+      const lab = p.match(/^\*\*(.+?)\*\*\s*([\s\S]*)$/), label = lab ? lab[1].replace(/[:.]\s*$/, "") : "", body = lab ? lab[2] : p;
+      const quote = body.split("\n").every(l => l.startsWith(">"));
+      const text = inline(body.replace(/^>\s?/gm, "").replace(/\n/g, " "));
+      const html = quote ? (label ? `<p><b>${inline(label)}:</b></p>` : "") + `<blockquote>${text}</blockquote>`
+                         : `<p>${label ? `<b>${inline(label)}:</b> ` : ""}${text}</p>`;
+      (/^(For|Read it|How the break)/.test(label) ? sec.main : sec.notes).push(html);
+    }
+    return sec;
+  });
+  const date = intro.split(/\n\s*\n/).find(p => p.startsWith("**Data date"));
+  return { date: date ? inline(date.replace(/\n/g, " ")) : "", sections };
+}
+
+const notesHtml = (f) => (f.notes.length ? `<div class="notes"><div class="notes-tag">Speaker notes</div>${f.notes.join("")}</div>` : "");
+let FIGS = [], justLoaded = false, viewing = 0;
+async function loadJustification() {
+  if (justLoaded) return;
+  justLoaded = true;
+  try {
+    // WHAT_TO_SAY.md = captions + speaker notes (our own copy); FIGURES.md = the captions only (the copy we hand in)
+    let r = await fetch("/justification/WHAT_TO_SAY.md", { cache: "no-store" });
+    if (r.status === 404) r = await fetch("/justification/FIGURES.md", { cache: "no-store" });
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    const { date, sections } = parseSay(await r.text());
+    FIGS = sections.filter(s => s.img);
+    $("j-date").innerHTML = date;
+    $("j-notes").closest("label").hidden = !sections.some(s => s.notes.length);   // no notes in the file: no switch
+    $("j-grid").innerHTML = FIGS.map((f, i) => `<article class="fig-card">
+      <button class="fig-thumb" data-i="${i}" aria-label="Show figure ${f.no} full size"><img src="/justification/${esc(f.img)}" alt="Figure ${f.no}: ${esc(f.name)}" loading="lazy"></button>
+      <div class="fig-body"><div class="fig-no">Figure ${f.no}</div><h3>${inline(f.name)}</h3>${f.main.join("")}${notesHtml(f)}</div></article>`).join("");
+    const closing = sections.find(s => !s.img);
+    $("j-closing").hidden = !closing;
+    if (closing) $("j-closing").innerHTML = `<div class="notes-tag">Speaker notes</div><h3 style="margin:4px 0 0">${inline(closing.name)}</h3>${[...closing.main, ...closing.notes].join("")}`;
+  } catch (e) {
+    justLoaded = false;   // try again next time the tab opens
+    $("j-grid").innerHTML = `<div class="empty">Could not load the figure captions from justification/ (${esc(e.message)}).
+      Draw the figures with <code>.venv\\Scripts\\python justification\\make_figures.py</code> and restart the gateway.</div>`;
+  }
+}
+$("j-grid").addEventListener("click", (e) => { const b = e.target.closest(".fig-thumb"); if (b) openViewer(Number(b.dataset.i)); });
+
+function setNotes(on) {
+  $("j-notes").checked = on;
+  for (const id of ["tab-justification", "viewer"]) $(id).classList.toggle("notes-on", on);
+  try { localStorage.setItem("mct431-notes", on ? "1" : ""); } catch (e) {}
+}
+$("j-notes").addEventListener("change", () => setNotes($("j-notes").checked));
+let notesOn = false;
+try { notesOn = !!localStorage.getItem("mct431-notes"); } catch (e) {}
+setNotes(notesOn);
+
+$("j-clean").onclick = () => {   // presenting: only the figures stay on screen; press again to bring every text back
+  const on = $("tab-justification").classList.toggle("clean");
+  $("viewer").classList.toggle("clean", on);
+  const label = on ? "Show the text under the figures" : "Hide the text under the figures";
+  $("j-clean").setAttribute("aria-pressed", on);
+  $("j-clean").setAttribute("aria-label", label);
+  $("j-clean").title = label;
+};
+
+function openViewer(i) {
+  viewing = (i + FIGS.length) % FIGS.length;
+  const f = FIGS[viewing];
+  $("v-no").textContent = "Figure " + f.no;
+  $("v-title").innerHTML = inline(f.name);
+  $("v-img").src = "/justification/" + f.img;
+  $("v-img").alt = `Figure ${f.no}: ${f.name}`;
+  $("v-count").textContent = `${viewing + 1} / ${FIGS.length}`;
+  $("v-text").innerHTML = f.main.join("") + notesHtml(f);
+  if (!$("viewer").open) $("viewer").showModal();
+  $("viewer").scrollTop = 0;
+}
+$("v-prev").onclick = () => openViewer(viewing - 1);
+$("v-next").onclick = () => openViewer(viewing + 1);
+$("v-close").onclick = () => $("viewer").close();
+$("viewer").addEventListener("click", (e) => { if (e.target === $("viewer")) $("viewer").close(); });   // click outside
+$("viewer").addEventListener("keydown", (e) => {
+  if (e.key === "ArrowLeft") openViewer(viewing - 1);
+  if (e.key === "ArrowRight") openViewer(viewing + 1);
+});
+
+// ------------------------------------------------------------------ tabs and theme
+const TABS = ["console", "justification"];
+function openTab(name, focus) {
+  for (const t of TABS) {
+    const on = t === name, b = $("t-" + t);
+    $("tab-" + t).hidden = !on;
+    b.setAttribute("aria-selected", on);
+    b.tabIndex = on ? 0 : -1;
+    if (on && focus) b.focus();
+  }
+  if (name === "justification") loadJustification();
+  history.replaceState(null, "", name === "console" ? location.pathname : "#" + name);
+}
+for (const t of TABS) {
+  $("t-" + t).onclick = () => openTab(t);
+  $("t-" + t).onkeydown = (e) => {
+    const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+    if (step) openTab(TABS[(TABS.indexOf(t) + step + TABS.length) % TABS.length], true);
+  };
+}
+openTab(location.hash === "#justification" ? "justification" : "console");
+
+$("theme").onclick = () => {
+  const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+  document.documentElement.dataset.theme = next;
+  try { localStorage.setItem("mct431-theme", next); } catch (e) {}
+};
 
 connect();
 </script>

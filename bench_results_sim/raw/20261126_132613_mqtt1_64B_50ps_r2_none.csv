@@ -1,0 +1,11 @@
+test_id,protocol,payload_bytes,rate_requested,fault,seq,copies_sent,t_send_ms,t_response_ms,rtt_ms,status,responses,outcome
+11,mqtt1,64,50,none,0,1,0.000,1.346,1.346,0,1,ok
+11,mqtt1,64,50,none,1,1,15.918,17.125,1.208,0,1,ok
+11,mqtt1,64,50,none,2,1,32.313,33.394,1.081,0,1,ok
+11,mqtt1,64,50,none,3,1,63.804,65.242,1.438,0,1,ok
+11,mqtt1,64,50,none,4,1,79.596,81.184,1.588,0,1,ok
+11,mqtt1,64,50,none,5,1,95.756,97.055,1.299,0,1,ok
+11,mqtt1,64,50,none,6,1,112.105,113.856,1.751,0,1,ok
+11,mqtt1,64,50,none,7,1,143.339,144.537,1.198,0,1,ok
+11,mqtt1,64,50,none,8,1,159.101,160.314,1.213,0,1,ok
+11,mqtt1,64,50,none,9,1,174.966,176.108,1.142,0,1,ok

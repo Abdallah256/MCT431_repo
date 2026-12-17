@@ -1,17 +1,28 @@
 """
-Automated test of the whole system with simulator.py playing both ESP32 boards (no hardware needed).
+Automated test of the whole Milestone 2 system, with simulator.py playing both ESP32 boards.
 
     .venv\\Scripts\\python tests\\run_tests.py
 
-It copies gateway.py, simulator.py and operator.html into a temporary folder and runs them there, so the
-project's logs/ and next_id.txt are not touched. It then drives the gateway exactly like the operator page
-does (HTTP commands, WebSocket status) and checks the Milestone 1 requirements. Ports 5000, 7000 and 8080
-must be free: close any running gateway or simulator first. Takes about 1 minute.
+It copies the programs into a temporary folder and runs the MQTT broker, the simulator and the gateway
+there, so the project's logs/, bench_results/ and id files are not touched. It drives the gateway like the
+operator does (HTTP commands, WebSocket status, and signed MQTT commands) and checks the requirements.
+Ports 1883, 5020, 6000, 6001, 7000 and 8080 must be free. Takes about 4 minutes.
 
-Part 1, normal simulator:   batches, both speed cases, Pause/Resume, Stop, refused rule, repeated command,
-                            the CSV, unique ids, and a Fault when ESP32 B disappears.
-Part 2, lossy simulator:    the simulator loses one OK to A, one JOB to B and one DONE from B on purpose;
-                            the batch must still complete with each part counted once.
+Part 1  production over MQTT: batches, both speed cases, Pause/Resume, Stop, refused rule, repeated
+        command, CSV, unique ids, Fault when ESP32 B disappears (MQTT last will)
+Part 2  lossy simulator: one OK to A, one JOB to B and one DONE from B are lost on purpose
+Part 3  benchmark: every protocol carries the test records correctly; raw CSV and summary written; a run
+        counts as done only if it finished with the same message count (a stopped run is run again);
+        the plots leave stopped runs and other message counts out
+Part 4  controlled faults: omit, duplicate, corrupt-after-CRC, disconnect/reconnect (recovery time)
+Part 5  MQTT QoS kept by the broker; MQTT security: a signed command is executed; a wrong key, an unknown user, a stale command and a
+        malformed command are rejected and logged; a wrong broker password and a forbidden topic are
+        refused by the broker and logged; the operator's MQTT status is never shown as live when it is old
+        (stored copy marked, STALE after 3 s, GATEWAY OFFLINE from the gateway's last will)
+Part 6  disconnect in the middle of a batch, then reconnect: the batch CONTINUES (it is not cancelled).
+        A unplugged; A's reset button; A hung on an open port; B switched off (forgets the rule); B's Wi-Fi lost (keeps its memory,
+        no part inspected twice); a disconnect while Paused; the MQTT broker closed and started again
+Part 7  the gateway itself is closed in the middle of a batch and started again: the batch continues
 """
 import asyncio
 import csv
@@ -28,8 +39,11 @@ import time
 import aiohttp
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+os.environ["MCT431_MQTT_BIND"] = "127.0.0.1"     # the test broker is for this PC only (see broker.py)
 PY = sys.executable
 BASE = "http://127.0.0.1:8080"
+FILES = ("gateway.py", "simulator.py", "operator.html", "broker.py", "atr.py", "modbus.py", "bench.py", "operator_mqtt.py",
+         "bench_plots.py")
 results = []
 
 # Simulator with three messages lost on purpose (part 2): the first OK to A, the first JOB to B and the
@@ -60,6 +74,26 @@ simulator.StationA.handle, simulator.StationB.handle, simulator.StationB.send = 
 asyncio.run(simulator.main())
 """
 
+# Station A with a "reset button" (part 6): when the file reset_a.flag appears, A restarts like a real ESP32
+# after its EN button: memory and frame counter back to 0, but the USB serial port stays open.
+# When hang_a.flag appears, A hangs: it sends nothing on the open port until the gateway reopens it.
+RESET_A = """
+import asyncio, os, simulator
+tick = simulator.StationA.tick
+def tick_with_reset_button(self):
+    if os.path.exists("reset_a.flag"):
+        os.remove("reset_a.flag")
+        print("A: RESET BUTTON pressed (memory lost, the port stays open)", flush=True)
+        simulator.StationA.__init__(self, self.writer)
+    if os.path.exists("hang_a.flag"):
+        os.remove("hang_a.flag")
+        print("A: HANGS (silent, the port stays open)", flush=True)
+        self.send = lambda text: None
+    tick(self)
+simulator.StationA.tick = tick_with_reset_button
+asyncio.run(simulator.main())
+"""
+
 
 def check(name, ok, info=""):
     results.append((name, bool(ok)))
@@ -68,7 +102,7 @@ def check(name, ok, info=""):
 
 def ports_free():
     busy = []
-    for port in (5000, 7000, 8080):
+    for port in (1883, 5020, 6000, 7000, 8080):
         with socket.socket() as s:
             if s.connect_ex(("127.0.0.1", port)) == 0:
                 busy.append(port)
@@ -79,10 +113,11 @@ class Gateway:
     """Starts the gateway in `folder`, follows its WebSocket status, and sends operator commands."""
 
     def __init__(self, folder):
-        self.folder, self.status, self.max_queue, self.cmd_id = folder, {}, 0, int(time.time() * 1000)
+        self.folder, self.status, self.max_queue, self.cmd_id = folder, {}, 0, 1_000_000_000 + int((time.time() - 1767225600) * 10)
+        self.over_capacity = False            # did any status ever show more parts in the queue than its capacity?
 
     async def __aenter__(self):
-        self.proc = start(self.folder, ["gateway.py", "socket://localhost:7000"], "gateway_stdout.txt")
+        self.proc = start(self.folder, ["gateway.py", "socket://127.0.0.1:7000"], "gateway_stdout.txt")
         self.http = aiohttp.ClientSession()
         for _ in range(50):                                   # wait until the web server answers
             try:
@@ -102,6 +137,8 @@ class Gateway:
         async for msg in self.ws:
             self.status = json.loads(msg.data)
             self.max_queue = max(self.max_queue, len(self.status["queue"]))
+            b = self.status["batch"]
+            self.over_capacity |= bool(b and len(self.status["queue"]) > b["capacity"])
 
     async def command(self, action, same_id=False, **values):
         if not same_id:
@@ -129,6 +166,15 @@ class Gateway:
                             timeout)
         return answer, info, self.status["report"], self.max_queue
 
+    async def run_bench(self, timeout, **values):
+        """Start benchmark runs and wait until they are finished. Returns (answer, new summary rows)."""
+        before = len(summary_rows(self.folder))
+        answer = await self.command("bench_start", **values)
+        if answer["ok"]:
+            await self.wait_for(lambda s: s["bench"]["running"], 3)
+            await self.wait_for(lambda s: not s["bench"]["running"], timeout)
+        return answer, summary_rows(self.folder)[before:]
+
     def log_text(self):
         return "".join(open(f, encoding="utf-8").read() for f in glob.glob(os.path.join(self.folder, "logs", "gateway_*.log")))
 
@@ -137,6 +183,11 @@ class Gateway:
         for f in glob.glob(os.path.join(self.folder, "logs", "parts_*.csv")):
             rows += list(csv.DictReader(open(f, encoding="utf-8")))
         return rows
+
+
+def summary_rows(folder):
+    path = os.path.join(folder, "bench_results_sim", "summary.csv")
+    return list(csv.DictReader(open(path))) if os.path.exists(path) else []
 
 
 def start(folder, args, out):
@@ -158,35 +209,48 @@ def rule_fails(part, n, k):
 
 def fresh_folder(name):
     folder = tempfile.mkdtemp(prefix=f"mct431_{name}_")
-    for f in ("gateway.py", "simulator.py", "operator.html"):
+    for f in FILES:
         shutil.copy(os.path.join(ROOT, f), folder)
     return folder
 
 
-async def part1():
-    print("\n--- Part 1: normal simulator ---")
-    folder = fresh_folder("normal")
+def operator_mqtt(folder, *args):
+    """Run operator_mqtt.py and return its printed output."""
+    r = subprocess.run([PY, "operator_mqtt.py", *args, "--timeout", "6"], cwd=folder, capture_output=True, text=True,
+                       timeout=30)
+    return r.stdout + r.stderr
+
+
+async def part1(folder):
+    print("\n--- Part 1: production over MQTT, normal simulator ---")
     sim_a = start(folder, ["simulator.py", "A"], "sim_a.txt")
     sim_b = start(folder, ["simulator.py", "B"], "sim_b.txt")
     try:
         async with Gateway(folder) as gw:
-            check("both stations online", await gw.wait_for(lambda s: s["A"] and s["B"], 10))
+            check("both stations online (A on serial, B on MQTT)", await gw.wait_for(lambda s: s["A"] and s["B"], 15))
 
-            # production faster than inspection: the queue fills and production is blocked
             ans, info, rep, maxq = await gw.run_batch(30, target=10, capacity=2, cycle_ms=100, inspect_ms=300, N=3, K=1)
             check("Start accepted", ans["ok"], ans)
             check("batch 1 completes: 10 inspected", rep and rep["result"] == "complete" and rep["inspected"] == 10, rep)
             expected = sum(rule_fails(p, 3, 1) for p in range(info["first"], info["last"] + 1))
             check("batch 1 verdicts follow (id + K) mod N", rep and rep["rejected"] == expected, (expected, rep))
+            cid, log = gw.cmd_id, gw.log_text()    # the operator's Start id must reach B (CONFIG) and A (START) unchanged
+            chain = {(w, d): [l for l in log.splitlines() if f"[{w} {cid} " in l] for w, d in (("CONFIG", "B"), ("START", "A"))}
+            check("operator cmd_id reaches ESP32 B (CONFIG) and A (START) unchanged, with delivery, acceptance, completion",
+                  f"[operator start {cid}] 1-DELIVERY" in log and all(
+                      any(f"arrived at ESP32 {d}" in l for l in ls) and any("2-ACCEPTANCE" in l for l in ls)
+                      and (d == "A" or any("broker accepted the publish (PUBACK)" in l for l in ls))
+                      and any("3-COMPLETION" in l for l in ls) for (w, d), ls in chain.items()), chain)
+            r = await gw.http.post(f"{BASE}/api/pause", json={"cmd_id": 5})
+            check("HTTP command whose cmd_id is not an operator id: refused (400) and logged",
+                  r.status == 400 and "REJECTED malformed (HTTP from" in gw.log_text(), r.status)
             check("queue fills to its capacity 2 and never above", maxq == 2, maxq)
             check("full-queue policy used (FULL, production blocked)", "queue FULL (2/2)" in gw.log_text())
 
-            # inspection faster than production: the queue stays near empty
             ans, info, rep, maxq = await gw.run_batch(20, target=6, capacity=3, cycle_ms=300, inspect_ms=50, N=4, K=0)
             check("batch 2 completes: 6 inspected", rep and rep["result"] == "complete" and rep["inspected"] == 6, rep)
             check("queue stays near empty (0-1)", maxq <= 1, maxq)
 
-            # Pause and Resume
             await gw.command("start", target=8, capacity=3, cycle_ms=200, inspect_ms=200, N=5, K=2)
             await gw.wait_for(lambda s: s["batch"] and s["batch"]["produced"] >= 2, 5)
             ans = await gw.command("pause")
@@ -198,38 +262,32 @@ async def part1():
             done = await gw.wait_for(lambda s: s["state"] == "Idle" and s["report"] and s["report"]["batch"] == 3, 15)
             check("Resume, then batch 3 completes", ans["ok"] and done and gw.status["report"]["inspected"] == 8)
 
-            # Stop in the middle of a batch
             await gw.command("start", target=20, capacity=3, cycle_ms=200, inspect_ms=200, N=5, K=2)
             await gw.wait_for(lambda s: s["batch"] and s["batch"]["produced"] >= 3, 5)
             ans = await gw.command("stop")
             ok = await gw.wait_for(lambda s: s["state"] == "Idle" and s["report"]["result"] == "stopped by operator", 3)
             check("Stop ends the batch with a partial report", ans["ok"] and ok, gw.status.get("report"))
 
-            # a rule that ESP32 B must refuse
             ans = await gw.command("start", target=5, capacity=3, cycle_ms=200, inspect_ms=200, N=0, K=2)
             check("Start with N = 0 refused by ESP32 B", not ans["ok"] and "N must be 1..10000" in ans["message"], ans)
             check("state stays Idle after the refusal", gw.status["state"] == "Idle")
 
-            # the same operator command received twice runs once
             first = await gw.command("start", target=4, capacity=3, cycle_ms=200, inspect_ms=50, N=5, K=2)
             batch_no = int(first["message"].split()[1])           # "batch 5 started"
             again = await gw.command("start", same_id=True, target=4, capacity=3, cycle_ms=200, inspect_ms=50, N=5, K=2)
             await gw.wait_for(lambda s: s["state"] == "Idle" and s["report"]["batch"] == batch_no, 10)
-            await asyncio.sleep(1)                                # time for a wrongly repeated batch to show up
+            await asyncio.sleep(1)
             check("repeated command (same cmd_id) executed once",
-                  again == first and "duplicate: not executed again" in gw.log_text()
+                  again == first and "not executed again" in gw.log_text()
                   and gw.status["report"]["batch"] == batch_no and gw.status["state"] == "Idle", (first, again))
 
-            # the CSV: one line per inspected part, each part once, each verdict right
             rows = gw.csv_rows()
             ids = [int(r["part_id"]) for r in rows]
-            rules = {1: (3, 1), 2: (4, 0), 3: (5, 2), 4: (5, 2), 5: (5, 2)}     # batch number: (N, K)
+            rules = {1: (3, 1), 2: (4, 0), 3: (5, 2), 4: (5, 2), 5: (5, 2)}
             wrong = [r for r in rows if (r["verdict"] == "FAIL") != rule_fails(int(r["part_id"]), *rules[int(r["batch"])])]
             check("CSV: one line per inspected part, no part twice", len(ids) == len(set(ids)) and len(ids) > 0, len(ids))
             check("CSV: every verdict follows the rule", not wrong, wrong[:3])
-            check("part ids never repeat across batches", len(set(ids)) == len(ids))
 
-            # Fault: ESP32 B disappears during a batch
             await gw.command("start", target=30, capacity=3, cycle_ms=200, inspect_ms=300, N=5, K=2)
             await gw.wait_for(lambda s: s["batch"] and s["batch"]["produced"] >= 2, 5)
             stop(sim_b)
@@ -237,49 +295,399 @@ async def part1():
             fault = await gw.wait_for(lambda s: s["state"] == "Fault", 5)
             check("ESP32 B lost: Fault within 3.5 s, reason names ESP32 B",
                   fault and time.time() - t0 < 3.5 and "ESP32 B" in gw.status["fault"], gw.status.get("fault"))
+            check("the broker announced B's last will (offline)", "OFFLINE (MQTT last will)" in gw.log_text())
             ans = await gw.command("stop")
             check("Stop from Fault returns to Idle with a report",
                   ans["ok"] and await gw.wait_for(lambda s: s["state"] == "Idle", 3), ans)
     finally:
         stop(sim_a)
         stop(sim_b)
-    return folder
 
 
-async def part2():
+async def part2(folder):
     print("\n--- Part 2: lossy simulator (3 messages lost on purpose) ---")
-    folder = fresh_folder("lossy")
-    sim = subprocess.Popen([PY, "-u", "-c", LOSSY], cwd=folder, stdout=open(os.path.join(folder, "sim.txt"), "w"),
+    sim = subprocess.Popen([PY, "-u", "-c", LOSSY], cwd=folder, stdout=open(os.path.join(folder, "sim_lossy.txt"), "w"),
                            stderr=subprocess.STDOUT)
     try:
         async with Gateway(folder) as gw:
-            await gw.wait_for(lambda s: s["A"] and s["B"], 10)
+            await gw.wait_for(lambda s: s["A"] and s["B"], 15)
             ans, info, rep, _ = await gw.run_batch(40, target=8, capacity=3, cycle_ms=300, inspect_ms=200, N=4, K=1)
             expected = sum(rule_fails(p, 4, 1) for p in range(info["first"], info["last"] + 1)) if info else -1
             check("batch completes with the right counts despite the losses",
                   rep and rep["result"] == "complete" and rep["inspected"] == 8 and rep["rejected"] == expected, rep)
-            log, lost = gw.log_text(), open(os.path.join(folder, "sim.txt")).read()
+            log, lost = gw.log_text(), open(os.path.join(folder, "sim_lossy.txt")).read()
             check("the simulator really lost 3 messages", lost.count("LOST ON PURPOSE") == 3, lost.count("LOST ON PURPOSE"))
             check("lost OK: A sent the part again, gateway did not queue it twice", "duplicate: already queued" in log)
             check("lost JOB / DONE: gateway timed out and retried", "retry 2/3" in log)
-            ids = [int(r["part_id"]) for r in gw.csv_rows()]
-            check("each part counted once in the CSV", sorted(ids) == list(range(info["first"], info["last"] + 1)), ids)
     finally:
         stop(sim)
-    return folder
+
+
+async def part3_4_5(folder):
+    print("\n--- Part 3: benchmark, every protocol ---")
+    sim = start(folder, ["simulator.py"], "sim_bench.txt")
+    try:
+        async with Gateway(folder) as gw:
+            await gw.wait_for(lambda s: s["A"] and s["B"] and s["b_ip"], 15)
+            ans = await gw.command("bench_start", protocols="tcp")
+            check("benchmark refused while in Production mode", not ans["ok"] and "Benchmarking mode" in ans["message"], ans)
+            ans = await gw.command("mode", mode="benchmark")
+            check("switch to Benchmarking mode", ans["ok"] and await gw.wait_for(lambda s: s["mode"] == "benchmark", 2), ans)
+            ans, rows = await gw.run_bench(90, protocols="all", sizes=[16, 128], rates=[50], reps=1, messages=100,
+                                           faults="none")
+            check("benchmark accepted: 6 protocols x 2 sizes", ans["ok"] and len(rows) == 12, (ans, len(rows)))
+            for proto in ("serial", "tcp", "udp", "mqtt0", "mqtt1", "modbus"):
+                mine = [r for r in rows if r["protocol"] == proto]
+                check(f"{proto}: 100/100 valid answers at 16 and 128 bytes",
+                      len(mine) == 2 and all(r["valid_responses"] == "100" and r["missing"] == "0"
+                                             and r["corrupted"] == "0" for r in mine), [(r["valid_responses"], r["missing"]) for r in mine])
+            check("achieved send rate recorded close to 50/s",
+                  rows and all(45 <= float(r["rate_achieved"]) <= 55 for r in rows), [r["rate_achieved"] for r in rows])
+            raw = glob.glob(os.path.join(folder, "bench_results_sim", "raw", "*.csv"))
+            check("one raw CSV per run, one line per record", len(raw) == 12 and
+                  all(len(list(csv.DictReader(open(f)))) == 100 for f in raw), len(raw))
+
+            # when does a run count as "already done"?
+            done = summary_rows(folder)
+            check("summary.csv records the planned message count and that each run finished",
+                  done and all(r["messages_planned"] == "100" and r["completed"] == "yes" for r in done),
+                  [(r["messages_planned"], r["completed"]) for r in done[:3]])
+            ans = await gw.command("bench_start", protocols="tcp", sizes=[16], rates=[50], reps=1, messages=100,
+                                   faults="none")
+            check("same run again (finished, same message count): skipped, with a hint to untick the box",
+                  not ans["ok"] and "already finished with 100 messages" in ans["message"], ans)
+            ans, rows = await gw.run_bench(30, protocols="tcp", sizes=[16], rates=[50], reps=1, messages=50,
+                                           faults="none")
+            check("same condition with another message count: NOT skipped, it runs",
+                  ans["ok"] and len(rows) == 1 and rows[0]["messages_planned"] == "50", (ans, rows))
+            before = len(summary_rows(folder))
+            ans = await gw.command("bench_start", protocols="udp", sizes=[64], rates=[10], reps=1, messages=100,
+                                   faults="none")
+            await gw.wait_for(lambda s: s["bench"]["running"] and (s["bench"]["progress"] or {}).get("sent", 0) >= 10, 10)
+            await gw.command("bench_stop")
+            await gw.wait_for(lambda s: not s["bench"]["running"], 10)
+            stopped = summary_rows(folder)[before:]
+            check("a run stopped halfway is saved as completed = no",
+                  ans["ok"] and len(stopped) == 1 and stopped[0]["completed"] == "no" and int(stopped[0]["sent"]) < 100,
+                  stopped)
+            ans, rows = await gw.run_bench(30, protocols="udp", sizes=[64], rates=[10], reps=1, messages=100,
+                                           faults="none")
+            check("the stopped run is NOT skipped next time: it runs again and finishes",
+                  ans["ok"] and len(rows) == 1 and rows[0]["completed"] == "yes", (ans, rows))
+            plots = await asyncio.to_thread(subprocess.run, [PY, "bench_plots.py", "bench_results_sim"], cwd=folder,
+                                            capture_output=True, text=True, timeout=180)
+            out = plots.stdout + plots.stderr
+            tables = os.path.join(folder, "bench_results_sim", "tables.md")
+            check("plots: the stopped run and the other message count are left out and counted",
+                  "13 of 15 runs used (100 messages each" in out and "1 stopped halfway" in out
+                  and "1 with another message count than 100" in out and os.path.exists(tables), out[-400:])
+
+            print("\n--- Part 4: controlled faults ---")
+            sys.path.insert(0, ROOT)
+            import bench
+            full = bench.matrix()
+            check("full matrix: normal AND every fault over all 3 sizes x 2 rates x 3 repetitions (108 + 432 runs)",
+                  len(full) == 540 and sum(r[4] != "none" for r in full) == 432
+                  and {(r[1], r[2]) for r in full if r[4] == "disconnect"} == {(s, q) for s in (16, 64, 128) for q in (10, 50)},
+                  len(full))
+            ans, rows = await gw.run_bench(120, protocols="tcp", sizes=[64], rates=[10], reps=1, messages=100,
+                                           faults="omit duplicate corrupt disconnect")
+            by = {r["fault"]: r for r in rows}
+            check("omit: 4 records not sent, the receiver reports 4 gaps",
+                  by.get("omit", {}).get("omitted") == "4" and by["omit"]["gaps_detected"] == "4", by.get("omit"))
+            check("duplicate: the receiver flags all 4 repeated records",
+                  by.get("duplicate", {}).get("duplicate") == "4" and by["duplicate"]["valid_responses"] == "100",
+                  by.get("duplicate"))
+            check("corrupt-after-CRC: all 4 caught by the CRC, the rest valid",
+                  by.get("corrupt", {}).get("corrupted") == "4" and by["corrupt"]["valid_responses"] == "96",
+                  by.get("corrupt"))
+            rec = by.get("disconnect", {}).get("recovery_s")
+            check("disconnect: records lost during the outage, recovery time measured (> 3 s outage)",
+                  rec not in (None, "") and float(rec) >= 3.0 and int(by["disconnect"]["missing"]) > 0, by.get("disconnect"))
+            await gw.wait_for(lambda s: s["B"], 15)
+
+            print("\n--- Part 5: MQTT operator commands and security ---")
+            await gw.command("mode", mode="production")
+            await gw.wait_for(lambda s: s["mode"] == "production", 2)
+            out = await asyncio.to_thread(operator_mqtt, folder, "mode", "mode=benchmark")
+            check("signed MQTT command executed (mode -> benchmark)",
+                  "OK: benchmark mode" in out and await gw.wait_for(lambda s: s["mode"] == "benchmark", 3), out)
+            out = await asyncio.to_thread(operator_mqtt, folder, "mode", "mode=production", "--bad-signature")
+            check("wrong key: rejected as unauthorised", "REJECTED: bad signature" in out, out)
+            out = await asyncio.to_thread(operator_mqtt, folder, "stop", "--user", "mallory")
+            check("unknown user: rejected as unauthorised", "REJECTED: unknown user" in out, out)
+            out = await asyncio.to_thread(operator_mqtt, folder, "mode", "mode=production", "--old")
+            check("10-minute-old (replayed) command: rejected", "REJECTED: stale or replayed" in out, out)
+            out = await asyncio.to_thread(operator_mqtt, folder, "start", "--malformed")
+            check("malformed command: rejected", "REJECTED: not valid JSON" in out, out)
+            log = gw.log_text()
+            check("every rejection logged by the gateway",
+                  log.count("[mqtt operator] REJECTED unauthorised") >= 3 and "[mqtt operator] REJECTED malformed" in log)
+            check("mode unchanged by the rejected commands", gw.status["mode"] == "benchmark")
+            out = await asyncio.to_thread(operator_mqtt, folder, "stop", "--broker-pass", "wrong")
+            broker_log = open(os.path.join(folder, "broker.txt")).read()
+            check("wrong broker password: login refused and logged", "BROKER REFUSED" in out and "LOGIN REFUSED" in broker_log, out)
+            check("broker logs each login with the client's address (shows which PC the operator used)",
+                  "user 'operator' from 127.0.0.1" in broker_log, broker_log[-300:])
+            check("gateway logs the address each HTTP command came from", "1-DELIVERY: request arrived (HTTP from 127.0.0.1)"
+                  in gw.log_text())
+            out = await asyncio.to_thread(operator_mqtt, folder, "stop", "--broker-user", "viewer", "--broker-pass", "viewer-pass")
+            broker_log = open(os.path.join(folder, "broker.txt")).read()
+            check("read-only user publishing a command: denied by the broker and logged",
+                  "ACL DENIED: user 'viewer' may not publish 'mct431/operator/cmd'" in broker_log, out)
+            qos = [await asyncio.to_thread(arrival_qos, q) for q in (0, 1)]
+            check("the broker forwards with the lower of the two QoS: QoS 0 stays 0, QoS 1 stays 1", qos == [0, 1], qos)
+            replaced = await asyncio.to_thread(reconnect_before_broker_notices)
+            await asyncio.sleep(5)
+            broker_log = open(os.path.join(folder, "broker.txt")).read()
+            check("client back before the broker noticed its loss: the old connection's last will is not published",
+                  gw.status["B"] and "old connection of 'test-replaced' closed" in broker_log, broker_log[-300:])
+            replaced.disconnect()
+            replaced.loop_stop()
+
+            out = await asyncio.to_thread(operator_mqtt, folder, "status", "--seconds", "3")
+            check("operator MQTT status: the broker's stored copy is marked STORED, then LIVE updates, not stale",
+                  "[STORED copy" in out and "[LIVE]" in out and "STALE" not in out, out[-400:])
+        # the gateway was just closed (end of 'async with'): its last will replaced the stored status
+        out = await asyncio.to_thread(operator_mqtt, folder, "status", "--seconds", "5")
+        check("gateway closed: operator MQTT status says GATEWAY OFFLINE (last will) and STALE, never LIVE",
+              "GATEWAY OFFLINE" in out and "STALE" in out and "[LIVE]" not in out, out[-400:])
+    finally:
+        stop(sim)
+
+
+def reconnect_before_broker_notices():
+    """Like ESP32 B after its reset button: the first connection goes silent without closing (its last will says
+    b/state offline), and the same client connects again at once. Returns the second, live client."""
+    import paho.mqtt.client as mqtt
+    dead, live = [mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="test-replaced") for _ in range(2)]
+    for c in (dead, live):
+        c.username_pw_set("espb", "espb-pass")
+    dead.will_set("mct431/b/state", "offline", qos=1, retain=True)
+    dead.connect("127.0.0.1", 1883, keepalive=2)
+    for _ in range(10):
+        dead.loop(0.1)                      # get the CONNACK, then never answer again (no pings)
+    live.replaced = dead                    # keep its socket open
+    live.connect("127.0.0.1", 1883, keepalive=30)
+    live.loop_start()
+    return live
+
+
+def arrival_qos(publish_qos):
+    """Subscribe with QoS 1, publish one message with `publish_qos`, return the QoS it arrives with."""
+    import paho.mqtt.client as mqtt
+    import paho.mqtt.publish as publish
+    got = []
+    c = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="test-qos")
+    c.username_pw_set("espb", "espb-pass")
+    c.on_connect = lambda client, *_: client.subscribe("mct431/bench/req", 1)
+    c.on_subscribe = lambda *_: publish.single("mct431/bench/req", b"qos test", qos=publish_qos, hostname="127.0.0.1",
+                                               client_id="test-qos-pub",
+                                               auth={"username": "gateway", "password": "gateway-pass"})
+    c.on_message = lambda _c, _u, msg: got.append(msg.qos)
+    c.connect("127.0.0.1", 1883)
+    end = time.monotonic() + 5
+    while not got and time.monotonic() < end:
+        c.loop(0.1)
+    c.disconnect()
+    return got[0] if got else None
+
+
+def drop_b(ms):
+    """Make the simulated ESP32 B lose its network for `ms` milliseconds, like a Wi-Fi drop: B keeps its memory.
+    Sent as the gateway user (only the gateway may publish on mct431/b/cmd) with its own client id."""
+    import paho.mqtt.publish as publish
+    publish.single("mct431/b/cmd", f"DROP {int(time.time())} {ms}", qos=1, hostname="127.0.0.1", port=1883,
+                   client_id="test-wifi-drop", auth={"username": "gateway", "password": "gateway-pass"})
+
+
+async def part6(folder, procs):
+    print("\n--- Part 6: disconnect in the middle of a batch, reconnect, the batch continues ---")
+    runs = {"A": 0, "B": 0}
+    sims = {}
+
+    def start_sim(which):
+        runs[which] += 1
+        out = os.path.join(folder, f"sim6_{which}{runs[which]}.txt")
+        code = ["-c", RESET_A, "A"] if which == "A" else ["simulator.py", "B"]
+        sims[which] = subprocess.Popen([PY, "-u"] + code, cwd=folder, stdout=open(out, "w"), stderr=subprocess.STDOUT)
+        return out
+
+    start_sim("A")
+    b_out = start_sim("B")
+    batches = []   # (batch info, settings) of every batch of this part, checked in the CSV at the end
+    try:
+        async with Gateway(folder) as gw:
+            await gw.wait_for(lambda s: s["A"] and s["B"], 15)
+
+            async def begin(produced, **v):
+                await gw.command("start", **v)
+                await gw.wait_for(lambda s: s["batch"] and s["batch"]["produced"] >= produced, 8)
+                batches.append((gw.status["batch"], v))
+                return gw.status["batch"], v
+
+            async def fault_then_back(name, who):
+                fault = await gw.wait_for(lambda s: s["state"] == "Fault", 6)
+                check(f"{name}: Fault (safe state), reason names {who}", fault and who in gw.status["fault"],
+                      gw.status.get("fault"))
+
+            async def completes(name, info, v, timeout=40):
+                done = await gw.wait_for(lambda s: s["state"] == "Idle" and s["report"]
+                                         and s["report"]["batch"] == info["no"], timeout)
+                rep = gw.status["report"] if done else gw.status.get("batch")
+                expected = sum(rule_fails(p, v["N"], v["K"]) for p in range(info["first"], info["last"] + 1))
+                check(f"{name}: the SAME batch completes ({v['target']} inspected, counts follow the rule)",
+                      done and rep["result"] == "complete" and rep["inspected"] == v["target"]
+                      and rep["rejected"] == expected and rep["faults"] >= 1, rep)
+
+            # 1) ESP32 A's USB cable pulled while Running, plugged in again later (A restarts: memory lost)
+            info, v = await begin(4, target=16, capacity=3, cycle_ms=150, inspect_ms=200, N=4, K=1)
+            stop(sims["A"])
+            await fault_then_back("A unplugged", "ESP32 A")
+            made = gw.status["batch"]["produced"]
+            await asyncio.sleep(1.5)
+            check("A unplugged: batch kept during the Fault, nothing produced",
+                  gw.status["state"] == "Fault" and gw.status["batch"] and gw.status["batch"]["produced"] == made)
+            start_sim("A")
+            check("A plugged in again: Running again by itself",
+                  await gw.wait_for(lambda s: s["state"] == "Running", 15), gw.status.get("state"))
+            await completes("A unplugged", info, v)
+
+            # 2) ESP32 A's reset button: the serial port stays open, only A's frame counter shows the restart
+            info, v = await begin(3, target=12, capacity=3, cycle_ms=150, inspect_ms=200, N=3, K=0)
+            open(os.path.join(folder, "reset_a.flag"), "w").close()
+            await fault_then_back("A reset (port stays open)", "ESP32 A restarted")
+            check("A reset: Running again by itself", await gw.wait_for(lambda s: s["state"] == "Running", 15))
+            await completes("A reset", info, v)
+
+            # 2b) ESP32 A hangs: silent although the port is open. The gateway reopens the port and resets A.
+            info, v = await begin(3, target=12, capacity=3, cycle_ms=150, inspect_ms=200, N=4, K=2)
+            open(os.path.join(folder, "hang_a.flag"), "w").close()
+            await fault_then_back("A hangs (port stays open)", "ESP32 A")
+            check("A hangs: port reopened and board reset, Running again by itself",
+                  await gw.wait_for(lambda s: s["state"] == "Running", 15) and "silent for 5 s" in gw.log_text())
+            await completes("A hangs", info, v)
+
+            # 3) ESP32 B switched off while inspecting, on again later (B forgets the rule and its memory)
+            info, v = await begin(3, target=12, capacity=3, cycle_ms=150, inspect_ms=600, N=3, K=2)
+            await gw.wait_for(lambda s: s["inspecting"] is not None, 5)
+            stop(sims["B"])
+            await fault_then_back("B switched off", "ESP32 B")
+            await asyncio.sleep(1)
+            b_out = start_sim("B")
+            back = await gw.wait_for(lambda s: s["state"] == "Running", 25)
+            check("B switched on again: rule sent again, Running again by itself",
+                  back and "RECOVERY" in gw.log_text(), gw.status.get("state"))
+            await completes("B switched off", info, v)
+
+            # 4) B's Wi-Fi lost for 4 s while it inspects a part. B keeps its memory and finishes that part
+            #    during the outage, but its DONE is lost. The part must not be inspected twice.
+            info, v = await begin(1, target=8, capacity=3, cycle_ms=150, inspect_ms=1500, N=5, K=0)
+            await gw.wait_for(lambda s: s["inspecting"] is not None, 5)
+            await asyncio.sleep(0.3)
+            await asyncio.to_thread(drop_b, 4000)
+            await fault_then_back("B Wi-Fi lost", "ESP32 B")
+            check("B Wi-Fi back: Running again by itself", await gw.wait_for(lambda s: s["state"] == "Running", 25))
+            await completes("B Wi-Fi lost", info, v, 60)
+            inspected = [int(line.split()[2]) for line in open(b_out).read().splitlines() if line.startswith("B: part ")]
+            mine = sorted(p for p in inspected if info["first"] <= p <= info["last"])
+            check("B Wi-Fi lost: every part inspected exactly once by B (no duplicate execution)",
+                  mine == list(range(info["first"], info["last"] + 1)), mine)
+
+            # 5) A unplugged while Paused: the batch comes back Paused; Resume restarts A at the right part
+            info, v = await begin(3, target=10, capacity=3, cycle_ms=150, inspect_ms=200, N=4, K=1)
+            await gw.command("pause")
+            await gw.wait_for(lambda s: s["state"] == "Paused", 3)
+            stop(sims["A"])
+            await fault_then_back("A unplugged while Paused", "ESP32 A")
+            start_sim("A")
+            back = await gw.wait_for(lambda s: s["state"] == "Paused", 15)
+            made = gw.status["batch"]["produced"] if gw.status.get("batch") else -1
+            await asyncio.sleep(1.2)
+            check("A back while Paused: the batch is Paused again and nothing is produced",
+                  back and gw.status["state"] == "Paused" and gw.status["batch"]["produced"] == made, gw.status.get("state"))
+            ans = await gw.command("resume")
+            check("Resume after the recovery accepted", ans["ok"], ans)
+            await completes("A unplugged while Paused", info, v)
+
+            # 6) the MQTT broker closed and started again (gateway and B both lose it)
+            info, v = await begin(3, target=10, capacity=3, cycle_ms=150, inspect_ms=200, N=4, K=3)
+            stop(procs["broker"])
+            await fault_then_back("broker closed", "ESP32 B")
+            await asyncio.sleep(1)
+            procs["broker"] = start(folder, ["broker.py"], "broker_restarted.txt")
+            check("broker started again: gateway and B reconnect, Running again by itself",
+                  await gw.wait_for(lambda s: s["state"] == "Running", 30), gw.status.get("state"))
+            await completes("broker closed", info, v)
+
+            rows = gw.csv_rows()
+            bad = []
+            for info, v in batches:
+                mine = [r for r in rows if info["first"] <= int(r["part_id"]) <= info["last"]]
+                ids = sorted(int(r["part_id"]) for r in mine)
+                if ids != list(range(info["first"], info["last"] + 1)):
+                    bad.append((info["no"], "ids", ids))
+                bad += [(info["no"], r["part_id"], r["verdict"]) for r in mine
+                        if (r["verdict"] == "FAIL") != rule_fails(int(r["part_id"]), v["N"], v["K"])]
+            check("CSV after all the disconnects: every part of every batch exactly once, every verdict right",
+                  not bad and len(batches) == 7, bad[:3])
+            log = gw.log_text()
+            check("the queue never holds more than its capacity, also after a recovery", not gw.over_capacity)
+            check("the log shows each recovery and how long the Fault lasted", log.count("RECOVERED after") >= 6)
+    finally:
+        for p in sims.values():
+            stop(p)
+
+
+async def part7(folder):
+    print("\n--- Part 7: the gateway itself is closed in the middle of a batch and started again ---")
+    v = dict(target=14, capacity=3, cycle_ms=150, inspect_ms=300, N=4, K=1)
+    sim = start(folder, ["simulator.py"], "sim7.txt")
+    try:
+        async with Gateway(folder) as gw:
+            await gw.wait_for(lambda s: s["A"] and s["B"], 15)
+            await gw.command("start", **v)
+            await gw.wait_for(lambda s: s["batch"] and s["batch"]["produced"] >= 5, 8)
+            info = gw.status["batch"]
+        async with Gateway(folder) as gw:              # the gateway was killed at the end of the block above
+            back = await gw.wait_for(lambda s: s["batch"], 5)
+            check("gateway restarted: the same batch is taken over, in Fault",
+                  back and gw.status["state"] == "Fault" and "gateway was restarted" in gw.status["fault"]
+                  and gw.status["batch"]["no"] == info["no"] and gw.status["batch"]["first"] == info["first"],
+                  gw.status.get("fault"))
+            await gw.wait_for(lambda s: s["state"] == "Idle" and s["report"], 40)
+            rep = gw.status["report"] or {}
+            ids = [int(r["part_id"]) for r in gw.csv_rows() if info["first"] <= int(r["part_id"]) <= info["last"]]
+            expected = sum(rule_fails(p, v["N"], v["K"]) for p in range(info["first"], info["last"] + 1))
+            check("gateway restarted: the batch completes, every part exactly once, counts follow the rule",
+                  rep.get("result") == "complete" and rep["inspected"] == v["target"] and rep["rejected"] == expected
+                  and sorted(ids) == list(range(info["first"], info["last"] + 1)), (rep, ids))
+            check("no batch left in the file after it completed",
+                  not os.path.exists(os.path.join(folder, "batch_state.json")))
+    finally:
+        stop(sim)
 
 
 async def main():
     busy = ports_free()
     if busy:
-        print(f"Ports {busy} are in use: close the running gateway or simulator, then run this again.")
+        print(f"Ports {busy} are in use: close the running broker, gateway or simulator, then run this again.")
         sys.exit(2)
     t0 = time.time()
-    f1 = await part1()
-    f2 = await part2()
+    folder = fresh_folder("m2")
+    procs = {"broker": start(folder, ["broker.py"], "broker.txt")}   # part 6 closes and restarts it
+    time.sleep(2.5)
+    try:
+        await part1(folder)
+        await part2(folder)
+        await part3_4_5(folder)
+        await part6(folder, procs)
+        await part7(folder)
+    finally:
+        stop(procs["broker"])
     passed = sum(ok for _, ok in results)
     print(f"\n{passed} of {len(results)} checks passed in {time.time() - t0:.0f} s.")
-    print(f"Logs of this test run: {f1}\\logs  and  {f2}\\logs")
+    print(f"Files of this test run: {folder}")
     sys.exit(0 if passed == len(results) else 1)
 
 

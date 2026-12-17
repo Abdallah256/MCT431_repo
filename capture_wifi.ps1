@@ -1,5 +1,6 @@
-# Capture the Wi-Fi TCP link between the gateway and ESP32 B (TCP port 5000) with Windows' built-in
-# packet monitor (pktmon), and save it as a .pcapng file that Wireshark opens. No install needed.
+# Capture the Wi-Fi links between the gateway and ESP32 B with Windows' built-in packet monitor (pktmon), and
+# save them as a .pcapng file that Wireshark opens. No install needed. Milestone 2 ports: MQTT 1883 (production
+# and the MQTT benchmark), Modbus TCP 502, benchmark TCP 6000 and UDP 6001 (5000 = the Milestone 1 link).
 #
 # Run it in an ADMINISTRATOR PowerShell (Win+X > Terminal (Admin)):
 #   powershell -ExecutionPolicy Bypass -File "<this folder>\capture_wifi.ps1"
@@ -16,14 +17,15 @@ Remove-Item $running, $stop -ErrorAction SilentlyContinue
 
 pktmon stop 2>&1 | Out-Null                       # in case an old capture is still running
 pktmon filter remove | Out-Null
-pktmon filter add ESP32-B -t TCP -p 5000 | Out-Null   # keep only TCP port 5000
+foreach ($p in 1883, 502, 6000, 5000) { pktmon filter add "TCP-$p" -t TCP -p $p | Out-Null }   # keep only our ports
+pktmon filter add UDP-6001 -t UDP -p 6001 | Out-Null
 pktmon start --capture --comp nics --pkt-size 0 --file-name $etl
 if ($LASTEXITCODE -ne 0) {
     Write-Host "pktmon could not start. Is this PowerShell running as Administrator?"
     exit 1
 }
 Set-Content $running $pcap
-Write-Host "`nCapturing TCP port 5000 (gateway <-> ESP32 B). Press Enter to stop."
+Write-Host "`nCapturing MQTT 1883, Modbus 502, TCP 6000, UDP 6001 (gateway <-> ESP32 B). Press Enter to stop."
 while (-not (Test-Path $stop) -and -not [Console]::KeyAvailable) { Start-Sleep -Milliseconds 300 }
 
 pktmon stop | Out-Null

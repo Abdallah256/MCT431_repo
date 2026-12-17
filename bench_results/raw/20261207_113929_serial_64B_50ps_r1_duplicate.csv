@@ -1,0 +1,11 @@
+test_id,protocol,payload_bytes,rate_requested,fault,seq,copies_sent,t_send_ms,t_response_ms,rtt_ms,status,responses,outcome
+378,serial,64,50,duplicate,0,1,0.000,13.882,13.882,0,1,ok
+378,serial,64,50,duplicate,1,1,21.335,35.252,13.918,0,1,ok
+378,serial,64,50,duplicate,2,1,36.408,49.075,12.667,0,1,ok
+378,serial,64,50,duplicate,3,1,56.211,69.761,13.550,0,1,ok
+378,serial,64,50,duplicate,4,1,76.959,90.222,13.263,0,1,ok
+378,serial,64,50,duplicate,5,1,98.787,111.098,12.312,0,1,ok
+378,serial,64,50,duplicate,6,1,118.241,132.371,14.130,0,1,ok
+378,serial,64,50,duplicate,7,1,136.582,153.092,16.511,0,1,ok
+378,serial,64,50,duplicate,8,1,160.072,174.061,13.989,0,1,ok
+378,serial,64,50,duplicate,9,1,180.584,203.987,23.403,0,1,ok

@@ -1,4 +1,4 @@
-// ESP32 A - PRODUCTION STATION (MCT431 Milestone 1)
+// ESP32 A - PRODUCTION STATION (MCT431 Milestone 2)
 //
 // Makes one virtual part every cycleMs and hands it to the gateway over the USB cable.
 // Every message is a short text (for example "PART 17") packed into an ATR frame:
@@ -11,6 +11,11 @@
 // Messages from the gateway:  START id first_part count cycle_ms | PAUSE id | RESUME id | STOP id
 //                             OK part | FULL part | BAD part        (answers to our PART messages)
 // Messages we send:           PART part | HB | RCVD id | OK id | BAD id | DONE id
+//
+// Milestone 2 - BENCHMARK: a frame with test_id != 0 is a benchmark record (payload 16/64/128 bytes,
+// payload[i] = (seq + i) mod 256). We check it and answer with an ATR that has the SAME test_id and seq
+// and a 1-byte payload: the status flags (0 = correct; 1 CRC bad, 2 length bad, 4 payload bad,
+// 8 duplicate, 16 out of order, 32 gap = an earlier record is missing).
 
 const unsigned long RETRY_MS = 300;       // no answer to PART after 300 ms -> send it again
 const unsigned long FULL_RETRY_MS = 100;  // queue was full -> ask again after 100 ms
@@ -29,11 +34,16 @@ int tries = 0;
 unsigned long lastCmdId = 0;               // last command executed (to ignore duplicates)
 
 uint32_t txSeq = 0;                        // sequence number of our next frame
-uint8_t rx[80];                            // frame being received
+uint8_t rx[160];                           // frame being received (a 128-byte benchmark record is 138 bytes)
 size_t rxLen = 0;
 bool rxEscaped = false;
 
-// CRC-16/CCITT: polynomial 0x1021, start value 0xFFFF. Same function as crc16() in gateway.py.
+// Benchmark receiver: which records of the current run (test_id) we have seen
+uint16_t benchTest = 0;
+uint8_t benchSeen[128];                    // 1024 bits: one per seq 0..1023
+uint32_t benchExpected = 0;
+
+// CRC-16/CCITT: polynomial 0x1021, start value 0xFFFF. Same function as crc16() in atr.py.
 uint16_t crc16(const uint8_t *data, size_t len) {
   uint16_t crc = 0xFFFF;
   for (size_t i = 0; i < len; i++) {
@@ -51,20 +61,24 @@ void slipWrite(uint8_t b) {
   else Serial.write(b);
 }
 
-// Pack a text into an ATR frame and send it SLIP-framed.
-void sendFrame(const char *text) {
+// Pack test_id, seq and a payload into an ATR frame and send it SLIP-framed.
+void sendATR(uint16_t testId, uint32_t seq, const uint8_t *data, uint16_t len) {
   uint8_t f[8 + 64 + 2];
-  uint16_t len = strlen(text);
   if (len > 64) len = 64;
-  f[0] = 0; f[1] = 0;                       // test_id 0 = production message (benchmarks come in Milestone 2)
-  f[2] = txSeq >> 24; f[3] = txSeq >> 16; f[4] = txSeq >> 8; f[5] = txSeq;
+  f[0] = testId >> 8; f[1] = testId;
+  f[2] = seq >> 24; f[3] = seq >> 16; f[4] = seq >> 8; f[5] = seq;
   f[6] = len >> 8; f[7] = len;
-  memcpy(f + 8, text, len);
+  memcpy(f + 8, data, len);
   uint16_t crc = crc16(f, 8 + len);
   f[8 + len] = crc >> 8; f[9 + len] = crc;
   Serial.write(SLIP_END);
   for (int i = 0; i < 10 + len; i++) slipWrite(f[i]);
   Serial.write(SLIP_END);
+}
+
+// A production message: test_id 0 and our own sequence number.
+void sendFrame(const char *text) {
+  sendATR(0, txSeq, (const uint8_t *)text, strlen(text));
   txSeq++;
 }
 
@@ -120,9 +134,35 @@ void handleText(const char *text) {
   reply("DONE", id);
 }
 
-// A frame arrived: check its size and CRC, then pass the text on. Damaged frames are dropped.
+// A benchmark record arrived: check it and answer with its status flags.
+void handleBench(const uint8_t *f, size_t n) {
+  uint16_t testId = (f[0] << 8) | f[1];
+  uint32_t seq = ((uint32_t)f[2] << 24) | ((uint32_t)f[3] << 16) | ((uint32_t)f[4] << 8) | f[5];
+  uint16_t len = (f[6] << 8) | f[7];
+  uint8_t status = 0;
+  if ((len != 16 && len != 64 && len != 128) || n != 10u + len) status |= 2;            // length bad
+  else if (crc16(f, 8 + len) != (uint16_t)((f[8 + len] << 8) | f[9 + len])) status |= 1;  // CRC bad
+  else
+    for (uint16_t i = 0; i < len; i++)
+      if (f[8 + i] != (uint8_t)((seq + i) & 0xFF)) { status |= 4; break; }              // payload bad
+  if (status == 0) {                                     // the header can be trusted: track the sequence
+    if (testId != benchTest) { benchTest = testId; memset(benchSeen, 0, sizeof benchSeen); benchExpected = 0; }
+    bool seen = seq < 1024 && (benchSeen[seq / 8] & (1 << (seq % 8)));
+    if (seen) status |= 8;                                // duplicate
+    else {
+      if (seq < benchExpected) status |= 16;             // out of order
+      else if (seq > benchExpected) status |= 32;        // gap: something before it is missing
+      if (seq < 1024) benchSeen[seq / 8] |= 1 << (seq % 8);
+      if (seq + 1 > benchExpected) benchExpected = seq + 1;
+    }
+  }
+  sendATR(testId, seq, &status, 1);
+}
+
+// A frame arrived: route benchmark records; check production frames' size and CRC. Damaged ones are dropped.
 void handleFrame(const uint8_t *f, size_t n) {
   if (n < 10) return;
+  if (f[0] != 0 || f[1] != 0) { handleBench(f, n); return; }   // test_id != 0
   uint16_t len = (f[6] << 8) | f[7];
   if (len > 64 || n != 10 + len) return;
   uint16_t crc = (f[8 + len] << 8) | f[9 + len];
@@ -149,6 +189,7 @@ void readSerial() {
 }
 
 void setup() {
+  Serial.setRxBufferSize(1024);  // room for several 138-byte benchmark records at 50 per second
   Serial.begin(115200);
 }
 
