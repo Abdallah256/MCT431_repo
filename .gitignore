@@ -1,0 +1,9 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+# Secrets: made on the gateway laptop (gateway.py creates operator_keys.json; broker.py --add-user fills mqtt_users.json)
+mqtt_users.json
+operator_keys.json
+# Zipped copies of this same folder
+*.zip

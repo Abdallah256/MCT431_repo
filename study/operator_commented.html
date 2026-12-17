@@ -1,0 +1,244 @@
+<!doctype html>
+<!-- ================================================================================================================ -->
+<!-- operator_commented.html: a copy of operator.html with an explanation of the whole file, of every block and -->
+<!-- of every line. The CODE is exactly the same as in operator.html; only comment lines were added. The gateway -->
+<!-- serves operator.html, not this copy. -->
+<!-- -->
+<!-- PART 1: THE PAGE IN GENERAL -->
+<!-- This is the operator's screen. The gateway (gateway.py) sends this file to the browser when you open -->
+<!-- http://localhost:8080 (or http://192.168.137.1:8080 from the operator PC). The page then talks to the -->
+<!-- gateway in two ways: -->
+<!--   * HTTP POST /api/start, /api/pause, /api/resume or /api/stop when a button is pressed. The body is JSON -->
+<!--     with a new cmd_id (and, for Start, the batch settings). The gateway answers with JSON -->
+<!--     {"ok": true or false, "message": "..."}. The cmd_id lets the gateway recognise a command that was -->
+<!--     sent twice and execute it only once. -->
+<!--   * A WebSocket at /ws: one connection that stays open. The gateway pushes the full status through it twice -->
+<!--     a second, so the page updates by itself without asking. -->
+<!-- -->
+<!-- One file, three languages: -->
+<!--   * HTML describes WHAT is on the page. It is made of tags: <p>text</p> is a paragraph, <button> a button, -->
+<!--     <input> a text box. Attributes inside a tag give details: id="target" gives the element a name that -->
+<!--     the JavaScript uses to find it. Comments in HTML look like the lines you are reading now. -->
+<!--   * CSS (between style tags) describes HOW it looks: "selector { property: value; }". body = every -->
+<!--     body tag, #state = the element with id="state", .Running = elements with class="Running". -->
+<!--     Comments in CSS are written between slash-star and star-slash. -->
+<!--   * JavaScript (between script tags) is the program that runs in the browser: it sends the commands and -->
+<!--     writes the status into the page. Comments in JavaScript start with //. -->
+<!-- -->
+<!-- PART 2: THE BLOCKS, IN FILE ORDER -->
+<!--   Block 1  Head            page settings and the CSS styles -->
+<!--   Block 2  Settings form   the six batch values the examiner gives (target, capacity, cycle, inspection, N, K) -->
+<!--   Block 3  Buttons         Start, Pause, Resume, Stop, and the place for the gateway's answer -->
+<!--   Block 4  Status area     state, A/B/hotspot/live link, counters, queue, report, the message log -->
+<!--   Block 5  Script: HTTP    sendCommand() posts a button press to the gateway -->
+<!--   Block 6  Script: live    connect() opens the WebSocket; show() writes each status into the page -->
+<!-- -->
+<!-- PART 3 is the code: every block starts with a box, and every line has a comment just above it. -->
+<!-- The first line, <!doctype html>, says "this is a modern HTML page". It must stay the very first line, which -->
+<!-- is why this explanation comes after it. -->
+<!-- ================================================================================================================ -->
+
+<!-- ================================================================================================================ -->
+<!-- BLOCK 1 - HEAD: page settings and styles -->
+<!-- ================================================================================================================ -->
+<!-- The start of the HTML document; everything else is inside it. -->
+<html>
+<!-- head = information about the page that is not shown in it (character set, title, styles). -->
+<head>
+<!-- The text is in UTF-8 (the usual way to store characters as bytes). -->
+<meta charset="utf-8">
+<!-- On a phone, use the phone's real width instead of shrinking a desktop page. -->
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- The text on the browser tab. -->
+<title>MCT431 Operator</title>
+<!-- Start of the CSS styles. -->
+<style>
+  /* The whole page: a plain font, at most 900 pixels wide, centred (margin auto), with 16 px space at the sides. */
+  body { font-family: sans-serif; max-width: 900px; margin: 16px auto; padding: 0 16px; }
+  /* A fieldset is a framed group of form fields; leave 12 px below it. */
+  fieldset { margin-bottom: 12px; }
+  /* Each label (text + box) sits side by side in a row, with some space around it. */
+  label { display: inline-block; margin: 4px 14px 4px 0; }
+  /* Text boxes are 70 px wide (they only hold numbers). */
+  input { width: 70px; }
+  /* Bigger buttons, easy to click. */
+  button { padding: 8px 18px; margin: 4px 6px 4px 0; font-size: 15px; }
+  /* The element with id="state" (the big state word) is large and bold. */
+  #state { font-size: 26px; font-weight: bold; }
+  /* Colour by state: the JavaScript sets the state word's class to its state name, so Idle is grey, Running */
+  /* green, Paused orange and Fault red. */
+  .Idle { color: gray; } .Running { color: green; } .Paused { color: darkorange; } .Fault { color: red; }
+  /* Classes for online/offline indicators: on = green, off = red. */
+  .on { color: green; } .off { color: red; }
+  /* The message log box: grey background, 300 px high, with a scroll bar when it overflows, small text. */
+  pre { background: #f2f2f2; padding: 8px; height: 300px; overflow: auto; font-size: 12px; }
+/* End of the styles. */
+</style>
+<!-- End of the head. -->
+</head>
+<!-- body = everything that is shown on the page. -->
+<body>
+<!-- h2 = a heading. -->
+<h2>MCT431 Production Line - Operator</h2>
+
+<!-- ================================================================================================================ -->
+<!-- BLOCK 2 - SETTINGS FORM -->
+<!-- Six text boxes, one per batch setting. Each input has an id, which the script uses to read its value, and a -->
+<!-- value, which is the default shown when the page opens. -->
+<!-- ================================================================================================================ -->
+<!-- Start of the framed group. -->
+<fieldset>
+  <!-- legend = the title written on the frame. -->
+  <legend>Batch settings (values given by the examiner)</legend>
+  <!-- How many parts the batch should produce. -->
+  <label>Target parts <input id="target" value="10"></label>
+  <!-- How many parts the gateway's queue may hold before A is told FULL. -->
+  <label>Queue capacity <input id="capacity" value="3"></label>
+  <!-- ESP32 A makes one part every cycle_ms milliseconds. -->
+  <label>Cycle time (ms) <input id="cycle_ms" value="500"></label>
+  <!-- ESP32 B needs inspect_ms milliseconds per part. -->
+  <label>Inspection time (ms) <input id="inspect_ms" value="1000"></label>
+  <!-- N of the rule. -->
+  <label>N <input id="N" value="5"></label>
+  <!-- K of the rule. -->
+  <label>K <input id="K" value="2"></label>
+  <!-- div = a block of text: a reminder of the rule. -->
+  <div>Rule: a part FAILS when (part_id + K) mod N = 0</div>
+<!-- End of the framed group. -->
+</fieldset>
+
+<!-- ================================================================================================================ -->
+<!-- BLOCK 3 - BUTTONS -->
+<!-- onclick="..." is the JavaScript that runs when the button is clicked: sendCommand() in Block 5. -->
+<!-- ================================================================================================================ -->
+<!-- Start a batch with the settings above. -->
+<button onclick="sendCommand('start')">Start</button>
+<!-- Pause production. -->
+<button onclick="sendCommand('pause')">Pause</button>
+<!-- Resume production. -->
+<button onclick="sendCommand('resume')">Resume</button>
+<!-- Stop the batch (also the way out of the Fault state). -->
+<button onclick="sendCommand('stop')">Stop</button>
+<!-- span = a piece of text inside a line. The gateway's answer to the last button press is written here. -->
+<span id="answer"></span>
+
+<!-- ================================================================================================================ -->
+<!-- BLOCK 4 - STATUS AREA -->
+<!-- Empty or "?" placeholders. show() in Block 6 fills them in each time a status arrives. -->
+<!-- ================================================================================================================ -->
+<!-- The state (Idle / Running / Paused / Fault), and next to it the reason for a Fault, in red. -->
+<p>State: <span id="state">?</span> <span id="fault" class="Fault"></span></p>
+<!-- Online or offline for A and B, whether the laptop hotspot is on, and whether the WebSocket ("live link") is -->
+<!-- open. b = bold text; &nbsp; = a space that is never removed. -->
+<p>ESP32 A: <b id="A">?</b> &nbsp; ESP32 B: <b id="B">?</b> &nbsp; Laptop hotspot: <b id="hotspot">?</b> &nbsp; Live link: <b id="ws">connecting</b></p>
+<!-- The counters line: batch number, produced, accepted, rejected, settings. -->
+<p id="counts"></p>
+<!-- The ids waiting in the queue, and the part ESP32 B is inspecting now. -->
+<p>Queue: <span id="queue"></span> &nbsp; At inspection: <span id="inspecting"></span></p>
+<!-- The report of the last finished batch. -->
+<p>Last batch report: <span id="report">none yet</span></p>
+<!-- pre = text shown exactly as it is, line by line: the gateway's latest log messages. -->
+<pre id="log"></pre>
+
+<!-- ================================================================================================================ -->
+<!-- BLOCK 5 - SCRIPT PART 1: SENDING A COMMAND OVER HTTP -->
+<!-- ================================================================================================================ -->
+<!-- Start of the JavaScript. -->
+<script>
+// A short helper: $("state") finds the element with id="state". "(id) => ..." is an arrow function: a small
+// function that takes id and gives back the result of the expression. const = this name never changes.
+const $ = (id) => document.getElementById(id);
+// let = a variable that can change. Date.now() = milliseconds since 1 Jan 1970, a different number each time
+// the page opens, so ids from a reloaded page never repeat old ones.
+let nextCmdId = Date.now();   // every command gets a new, unique id
+
+// HTTP: send a command, show the gateway's answer
+// async function = a function that can wait (await) for the network without freezing the page.
+// action is "start", "pause", "resume" or "stop".
+async function sendCommand(action) {
+  // The JSON body to send. Every command gets the next id: nextCmdId++ uses the value, then adds 1.
+  const body = { cmd_id: nextCmdId++ };
+  // === means "exactly equal". Only Start sends the settings:
+  if (action === "start")
+    // for each of the six field names, copy that text box's value into the body (body["N"] = the N box's text).
+    for (const f of ["target", "capacity", "cycle_ms", "inspect_ms", "N", "K"]) body[f] = $(f).value;
+  // Show "start ..." while waiting for the answer. textContent = the text inside an element.
+  $("answer").textContent = action + " ...";
+  // try { ... } catch: if anything inside fails (for example the gateway is not running), jump to catch.
+  try {
+    // fetch() sends the HTTP request: POST to /api/start (etc.) with the body turned into JSON text.
+    // await = wait here for the answer without blocking the page.
+    const r = await fetch("/api/" + action, { method: "POST", body: JSON.stringify(body) });
+    // Read the answer's body as JSON, e.g. {"ok": true, "message": "batch 1 started"}.
+    const a = await r.json();
+    // cond ? x : y = x if cond is true, else y. Show "OK: ..." or "REFUSED: ..." plus the gateway's message.
+    $("answer").textContent = (a.ok ? "OK: " : "REFUSED: ") + a.message;
+  // The request failed:
+  } catch (e) {
+    // no answer from the gateway at all.
+    $("answer").textContent = "gateway not reachable";
+  }
+}
+
+// ================================================================================================================
+// BLOCK 6 - SCRIPT PART 2: THE LIVE STATUS (WebSocket)
+// connect() opens the WebSocket and reconnects it if it closes; show() puts every status message on the page.
+// ================================================================================================================
+// WebSocket: the gateway pushes the status twice a second
+// Open the live connection.
+function connect() {
+  // location.host = the address the page came from (for example localhost:8080), so ws://localhost:8080/ws.
+  const ws = new WebSocket("ws://" + location.host + "/ws");
+  // When it opens: show "live" in green. ws.onopen = the function to run on that event.
+  ws.onopen = () => { $("ws").textContent = "live"; $("ws").className = "on"; };
+  // When it closes (gateway stopped or network lost): show "lost, retrying" in red, and call connect() again
+  // after 1000 ms (setTimeout runs a function later).
+  ws.onclose = () => { $("ws").textContent = "lost, retrying"; $("ws").className = "off"; setTimeout(connect, 1000); };
+  // For every message the gateway pushes: turn the JSON text into an object and pass it to show().
+  ws.onmessage = (e) => show(JSON.parse(e.data));
+}
+
+// s = the status object, e.g. { state: "Running", A: true, B: true, queue: [25, 26], batch: {...}, ... }.
+function show(s) {
+  // The state word...
+  $("state").textContent = s.state;
+  // ...and its colour: the class is set to the state name (see the CSS in Block 1).
+  $("state").className = s.state;
+  // The Fault reason (empty when there is none).
+  $("fault").textContent = s.fault;
+  // For "A" and then "B": write online or offline, and colour it green or red.
+  for (const d of ["A", "B"]) { $(d).textContent = s[d] ? "online" : "offline"; $(d).className = s[d] ? "on" : "off"; }
+  // The hotspot indicator text...
+  $("hotspot").textContent = s.hotspot ? "on (192.168.137.1)" : "OFF";
+  // ...and its colour.
+  $("hotspot").className = s.hotspot ? "on" : "off";
+  // The current batch (or null when there is none).
+  const b = s.batch;
+  // If there is a batch, write the counters line; otherwise "No batch running".
+  $("counts").textContent = b
+    // Text between backticks is a template: each ${...} is replaced by the value inside, e.g. ${b.no} = 1.
+    ? `Batch ${b.no}: parts ${b.first}..${b.last} | produced ${b.produced}/${b.target} | accepted ${b.accepted} | rejected ${b.rejected}`
+      // + joins the second half of the line (the settings).
+      + ` | cycle ${b.cycle_ms} ms, inspection ${b.inspect_ms} ms, N=${b.N}, K=${b.K}`
+    // : introduces the "else" text.
+    : "No batch running";
+  // The queue as [25, 26] (2/3): the ids, then how full it is compared with the capacity.
+  $("queue").textContent = b ? `[${s.queue.join(", ")}] (${s.queue.length}/${b.capacity})` : "-";
+  // The part at inspection. ?? means "use the right side if the left is null or undefined", so "-" when B is free.
+  $("inspecting").textContent = s.inspecting ?? "-";
+  // When a report exists, show it as JSON text.
+  if (s.report) $("report").textContent = JSON.stringify(s.report);
+  // The log lines, joined with line breaks ("\n").
+  $("log").textContent = s.log.join("\n");
+  // Scroll the log box to the bottom, so the newest line is visible.
+  $("log").scrollTop = $("log").scrollHeight;
+}
+
+// Run connect() once when the page loads.
+connect();
+// End of the JavaScript.
+</script>
+<!-- End of the visible page. -->
+</body>
+<!-- End of the HTML document. -->
+</html>

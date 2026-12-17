@@ -1,0 +1,95 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MCT431 Operator</title>
+<style>
+  body { font-family: sans-serif; max-width: 900px; margin: 16px auto; padding: 0 16px; }
+  fieldset { margin-bottom: 12px; }
+  label { display: inline-block; margin: 4px 14px 4px 0; }
+  input { width: 70px; }
+  button { padding: 8px 18px; margin: 4px 6px 4px 0; font-size: 15px; }
+  #state { font-size: 26px; font-weight: bold; }
+  .Idle { color: gray; } .Running { color: green; } .Paused { color: darkorange; } .Fault { color: red; }
+  .on { color: green; } .off { color: red; }
+  pre { background: #f2f2f2; padding: 8px; height: 300px; overflow: auto; font-size: 12px; }
+</style>
+</head>
+<body>
+<h2>MCT431 Production Line - Operator</h2>
+
+<fieldset>
+  <legend>Batch settings (values given by the examiner)</legend>
+  <label>Target parts <input id="target" value="10"></label>
+  <label>Queue capacity <input id="capacity" value="3"></label>
+  <label>Cycle time (ms) <input id="cycle_ms" value="500"></label>
+  <label>Inspection time (ms) <input id="inspect_ms" value="1000"></label>
+  <label>N <input id="N" value="5"></label>
+  <label>K <input id="K" value="2"></label>
+  <div>Rule: a part FAILS when (part_id + K) mod N = 0</div>
+</fieldset>
+
+<button onclick="sendCommand('start')">Start</button>
+<button onclick="sendCommand('pause')">Pause</button>
+<button onclick="sendCommand('resume')">Resume</button>
+<button onclick="sendCommand('stop')">Stop</button>
+<span id="answer"></span>
+
+<p>State: <span id="state">?</span> <span id="fault" class="Fault"></span></p>
+<p>ESP32 A: <b id="A">?</b> &nbsp; ESP32 B: <b id="B">?</b> &nbsp; Laptop hotspot: <b id="hotspot">?</b> &nbsp; Live link: <b id="ws">connecting</b></p>
+<p id="counts"></p>
+<p>Queue: <span id="queue"></span> &nbsp; At inspection: <span id="inspecting"></span></p>
+<p>Last batch report: <span id="report">none yet</span></p>
+<pre id="log"></pre>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let nextCmdId = Date.now();   // every command gets a new, unique id
+
+// HTTP: send a command, show the gateway's answer
+async function sendCommand(action) {
+  const body = { cmd_id: nextCmdId++ };
+  if (action === "start")
+    for (const f of ["target", "capacity", "cycle_ms", "inspect_ms", "N", "K"]) body[f] = $(f).value;
+  $("answer").textContent = action + " ...";
+  try {
+    const r = await fetch("/api/" + action, { method: "POST", body: JSON.stringify(body) });
+    const a = await r.json();
+    $("answer").textContent = (a.ok ? "OK: " : "REFUSED: ") + a.message;
+  } catch (e) {
+    $("answer").textContent = "gateway not reachable";
+  }
+}
+
+// WebSocket: the gateway pushes the status twice a second
+function connect() {
+  const ws = new WebSocket("ws://" + location.host + "/ws");
+  ws.onopen = () => { $("ws").textContent = "live"; $("ws").className = "on"; };
+  ws.onclose = () => { $("ws").textContent = "lost, retrying"; $("ws").className = "off"; setTimeout(connect, 1000); };
+  ws.onmessage = (e) => show(JSON.parse(e.data));
+}
+
+function show(s) {
+  $("state").textContent = s.state;
+  $("state").className = s.state;
+  $("fault").textContent = s.fault;
+  for (const d of ["A", "B"]) { $(d).textContent = s[d] ? "online" : "offline"; $(d).className = s[d] ? "on" : "off"; }
+  $("hotspot").textContent = s.hotspot ? "on (192.168.137.1)" : "OFF";
+  $("hotspot").className = s.hotspot ? "on" : "off";
+  const b = s.batch;
+  $("counts").textContent = b
+    ? `Batch ${b.no}: parts ${b.first}..${b.last} | produced ${b.produced}/${b.target} | accepted ${b.accepted} | rejected ${b.rejected}`
+      + ` | cycle ${b.cycle_ms} ms, inspection ${b.inspect_ms} ms, N=${b.N}, K=${b.K}`
+    : "No batch running";
+  $("queue").textContent = b ? `[${s.queue.join(", ")}] (${s.queue.length}/${b.capacity})` : "-";
+  $("inspecting").textContent = s.inspecting ?? "-";
+  if (s.report) $("report").textContent = JSON.stringify(s.report);
+  $("log").textContent = s.log.join("\n");
+  $("log").scrollTop = $("log").scrollHeight;
+}
+
+connect();
+</script>
+</body>
+</html>
