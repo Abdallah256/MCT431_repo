@@ -27,3 +27,4 @@ MQTT QoS 1 per condition (median, p95): 16B 10/s 11.3, 52.0; 64B 10/s 11.6, 52.2
 Nagle MQTT QoS 1 16B 10/s: before 106.8 ms, after 11.3 ms (9.5x)
 Nagle MQTT QoS 1 16B 50/s: before 72.1 ms, after 19.7 ms (3.7x)
 600-part batch: made 600, inspected 600, faults 5: 9.3 s ESP32 A is offline: its serial port is gone (USB cable unplugged?); 1.5 s ESP32 A restarted and forgot the batch; 9.3 s ESP32 B is offline: nothing received for 3 s; 19.0 s ESP32 B is offline: its MQTT connection is gone (last will received); 55.0 s ESP32 A is offline: its serial port is gone (USB cable unplugged?) | report: batch=2, result=complete, target=600, produced=600, inspected=600, accepted=480, rejected=120, faults=5, time_in_fault_s=94.0
+operator link: slowest p95 of TCP/UDP/MQTT on the hotspot 52.2 ms = 10 % of the 500 ms between two status updates

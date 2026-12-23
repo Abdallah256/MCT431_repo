@@ -1,6 +1,6 @@
 # Milestone 2: the figures that justify our choices, and what to say on each
 
-All 11 figures are in `figures/`. They are drawn by `make_figures.py` from our own files only
+All 12 figures are in `figures/`. They are drawn by `make_figures.py` from our own files only
 (`bench_results/`, `evidence/`, `logs/`). Every number the script used is listed in `numbers_used.txt`.
 
 To redraw them (from the V1.0 folder):
@@ -10,18 +10,19 @@ To redraw them (from the V1.0 folder):
 ```
 
 **Data date.** Benchmark data: 30 Nov, 108 normal runs + 72 fault runs. The fault runs were all
-64 B at 10 msg/s. After the new fault runs (all sizes and rates), run the script again. Figures 06
-and 07 (and the recovery numbers in 01 and 05) will update by themselves, but the recovery and
-fault numbers written below (marked *30 Nov*) must be updated by hand. If serial stops being the
+64 B at 10 msg/s. The script uses only these 180 runs, the same as the report; the short trials of
+7 Dec in `summary.csv` are left out. After a new full benchmark, change `DATA_DAY` in the script and
+run it again. The recovery and fault numbers written below (marked *30 Nov*) must then be updated by
+hand. If serial stops being the
 steadiest or the fastest to recover, the script stops with an error, because figure 01 says it is.
 
-**Suggested order:** 01 → 02 → 03 → 04 → 05 → 08 → 09 → 06 → 07 → 10 → 11.
+**Suggested order:** 01 → 02 → 03 → 04 → 05 → 08 → 09 → 06 → 07 → 10 → 12 → 11.
 Each section has: what the figure is for, how to read it, what to say, likely questions, and the
 honest limit.
 
 ---
 
-## 01 · One protocol for each task (start here)
+## 01 · The protocol for each task (start here)
 
 ![](figures/01_choice_per_task.png)
 
@@ -30,11 +31,12 @@ honest limit.
 **Read it:** one row per task: what the task needs, what we chose, and the number that decided it.
 
 **Say:**
-> "Our data don't name one best protocol, so we chose one per task. We started from what each
+> "Our data don't name one best protocol, so we chose per task. We started from what each
 > task needs, then looked at the numbers. Production counts go over USB serial because it is the
 > steadiest. Inspection jobs and operator commands go over MQTT QoS 1, because a lost job or a
 > lost Stop is worse than a few milliseconds. Status goes over MQTT QoS 0, retained, because a new
-> value comes every second anyway."
+> value comes every second anyway. The web page itself uses HTTP for commands and a WebSocket for
+> live status; figure 12 compares those options."
 
 **If asked "why not one protocol for everything?":** The tasks need different things. A count
 stream needs steady timing, a command needs a delivery guarantee, and status only needs the
@@ -47,7 +49,7 @@ newest value.
 ![](figures/02_steadiness_median_p95.png)
 
 **Read it:** dot = median (half the answers are faster). Diamond = 95th percentile (95 % are
-faster). A short line means steady timing. These are the same numbers as report Table 10: the
+faster). A short line means steady timing. These are the same numbers as in report section 7.2: the
 median of the 18 runs per protocol.
 
 **Say:**
@@ -232,6 +234,56 @@ tells A to continue from the next part number (START), so no part is made twice.
 
 ---
 
+## 12 · The operator link: why HTTP, WebSocket and MQTT, and not raw TCP or UDP
+
+![](figures/12_operator_link_options.png)
+
+**For:** the *Gateway ↔ Operator PC* row of the project description, which allows HTTP, WebSocket,
+MQTT, TCP and UDP. We use three of the five, one for each job: **HTTP** for commands from the web
+page, because every click needs its own answer. **WebSocket** for the live status on the page,
+because the gateway has to push it. **MQTT** for signed commands and for status that many clients
+can read. **Raw TCP and UDP** are not used: a web page cannot open them, and we would have to write
+the operator program, the answers and the login ourselves.
+
+**Read it:** each column is one allowed option, each row is something the operator link needs. Blue
+columns are the ones we use, and the last row says what for. The times were measured between the
+gateway and ESP32 B on the same hotspot, not to the operator PC.
+
+**Say:**
+> "The operator link has different jobs, so we don't use one protocol for all of them. A command
+> is one request that needs one answer, and that is exactly HTTP. Live status has to come from the
+> gateway without the page asking, so it is a WebSocket, updated every half second. Both work in
+> any browser, so the operator PC installs nothing. In Milestone 2 we added MQTT, because it gives
+> us login, topic rules and signed commands, and any number of clients can read the status. Speed
+> did not decide: the slowest option we measured on this hotspot is about 52 ms, a tenth of the
+> time between two status updates."
+
+**If asked "why not HTTP for the status too?":** The page would have to keep asking. That means
+extra requests, and changes show up later.
+
+**If asked "why not send commands over the WebSocket?":** It would work, but we would have to match
+each answer to its command ourselves. HTTP already does that.
+
+**If asked "why not raw TCP?":** A web page cannot open a raw TCP connection, so we would write and
+install our own operator program. TCP is also only a stream of bytes, so we would add our own
+message lengths. HTTP, WebSocket and MQTT already run on TCP, so we keep its reliability.
+
+**If asked "why not UDP?":** UDP does not send a lost packet again. A lost Stop is dangerous, so we
+would have to build our own answer and retry. In our normal runs UDP lost nothing, so the reason is
+that it gives no guarantee, not that we saw it fail.
+
+**If asked "why not MQTT only?":** The page would need the broker for everything. With HTTP and
+WebSocket the page still shows the fault while the broker is down.
+
+**If asked "why Wi-Fi and not Ethernet?":** ESP32 B already needs the laptop's hotspot, so the
+operator PC joins the same network with no cable or router, and it can be a phone.
+
+**Honest limit:** we did not benchmark HTTP or WebSocket, and no time here was measured to the
+operator PC. This choice comes from what each job needs. The web page has no login: anyone on the
+hotspot can press Start or Stop. Only the MQTT commands are protected (figure 11).
+
+---
+
 ## 11 · Operator commands: every check, and the real test stopped at each
 
 ![](figures/11_command_security_checks.png)
@@ -262,7 +314,8 @@ it.
 > "We didn't pick one winner. We picked per task, from our own measurements: USB serial for the
 > count stream because it is the steadiest and recovers fastest; MQTT QoS 1 for inspection jobs
 > and signed operator commands because the speed difference is 1 % of an inspection and MQTT
-> brings login, rules, last will and one broker; and retained MQTT QoS 0 for status. Our own ids,
+> brings login, rules, last will and one broker; and retained MQTT QoS 0 for status. The web page
+> uses HTTP for commands and a WebSocket for live status, because a browser opens both directly. Our own ids,
 > sequence numbers and CRC caught every injected fault on every protocol, and the batch continued
 > after every disconnect. The limits: one laptop, one Wi-Fi hotspot, one afternoon of
 > measurements."

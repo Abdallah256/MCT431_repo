@@ -3,7 +3,7 @@
 Run from the V1.0 folder:   .venv\\Scripts\\python justification\\make_figures.py
 Reads bench_results/, evidence/ and logs/ (never changes them), writes justification/figures/*.png and
 prints every number it used, so the talking notes (WHAT_TO_SAY.md) can be checked against it.
-Run it again after new benchmark runs: the fault and recovery figures pick up whatever is in summary.csv.
+Only the runs of DATA_DAY are used, the same 180 runs as the report. After a new full benchmark, change DATA_DAY.
 """
 import csv
 import glob
@@ -68,11 +68,14 @@ def sheet(fig, height):
 
 
 # ---------------------------------------------------------------- data
-summary = list(csv.DictReader(open(ROOT / "bench_results" / "summary.csv", newline="")))
+DATA_DAY = "2026-11-30"   # later rows of summary.csv are short trials and an unfinished fault matrix
+summary = [r for r in csv.DictReader(open(ROOT / "bench_results" / "summary.csv", newline=""))
+           if r["time"].startswith(DATA_DAY)]
+assert len(summary) == 180 and {r["messages_planned"] for r in summary} == {str(MESSAGES)}
 normal = [r for r in summary if r["fault"] == "none"]
 faults = [r for r in summary if r["fault"] != "none"]
 
-answers, stat = {}, {}   # per protocol over its 18 normal runs, the same statistics as report Table 10
+answers, stat = {}, {}   # per protocol over its 18 normal runs, the same statistics as report section 7.2
 for p in PROTOCOLS:
     rs = [r for r in normal if r["protocol"] == p]
     answers[p] = [sum(int(r[k]) for r in rs) for k in ("sent", "valid_responses", "late")]
@@ -99,7 +102,7 @@ assert min(PROTOCOLS, key=lambda p: statistics.mean(disc[p])) == "serial"
 
 # ---------------------------------------------------------------- 01 one protocol per task
 fig = plt.figure(figsize=(12, 5.0))
-title(fig, "Our Milestone 2 choice: one protocol for each task",
+title(fig, "Our Milestone 2 choice: the protocol for each task",
       "Every reason below is a number we measured (108 normal runs, 500 messages each) or a feature the task needs.")
 ax = sheet(fig, 0.86)
 cols = [0.005, 0.2, 0.43, 0.6]
@@ -114,9 +117,9 @@ rows = [
      "MQTT QoS 1", f"{answers['mqtt1'][1]:,} of {answers['mqtt1'][0]:,} valid; median {m1['median']:.1f} ms, tiny next to\n"
      "an 800 ms inspection; login, topic rules, last will built in"),
     ("Operator commands\n(operator → gateway)", "never lost, sender proven,\nbad commands refused",
-     "MQTT QoS 1\n+ HMAC signature", "a lost Stop is worse than a slow one; 6 of 6 bad\ncommands refused in our test"),
+     "MQTT QoS 1 signed;\nHTTP on the page", "a lost Stop is worse than a slow one; 6 of 6 bad\nMQTT commands refused; HTTP answers each click"),
     ("Operator status\n(gateway → everyone)", "newest value only, many\nviewers, new viewer sees state",
-     "MQTT QoS 0\nretained", f"sent every 1 s, so a lost one is replaced; median {q0['median']:.1f} ms;\n"
+     "MQTT QoS 0 retained;\nWebSocket on the page", f"sent every 1 s, so a lost one is replaced; median {q0['median']:.1f} ms;\n"
      "retained = last state at once"),
 ]
 y = 0.93
@@ -140,7 +143,7 @@ fig, ax = plt.subplots(figsize=(10, 4.8))
 fig.subplots_adjust(top=0.76, left=0.17)
 title(fig, "How steady is each link? In a typical run, half the answers beat the dot and 95 % beat the diamond",
       f"Median over the {stat['serial']['runs']} normal runs per protocol (3 sizes × 2 rates × 3 repetitions, "
-      "500 messages each), as in report Table 10.\nUSB serial is a cable; the other five share the laptop's "
+      "500 messages each), as in report section 7.2.\nUSB serial is a cable; the other five share the laptop's "
       "Wi-Fi hotspot.")
 for i, p in enumerate(reversed(PROTOCOLS)):
     md, hi = stat[p]["median"], stat[p]["p95"]
@@ -463,6 +466,54 @@ ax.text(2.0, yy - 0.2, "and the gateway replies", ha="center", va="center", font
 ax.text(4.75, yy, "✓ correct, signed command: OK: production mode", va="center", fontsize=9.3, color=INK,
         fontweight="bold")
 save(fig, "11_command_security_checks.png")
+
+# ---------------------------------------------------------------- 12 the operator link: all five allowed options
+GAP_MS = 500    # the gateway pushes the status to the page twice a second (gateway.py, monitor_task)
+slowest = max(stat[p]["p95"] for p in ("tcp", "udp", "mqtt0", "mqtt1"))
+assert slowest < GAP_MS / 5       # the figure says speed does not decide this link
+note(f"operator link: slowest p95 of TCP/UDP/MQTT on the hotspot {slowest:.1f} ms = {100 * slowest / GAP_MS:.0f} % of the "
+     f"{GAP_MS} ms between two status updates")
+options = ["HTTP", "WebSocket", "MQTT", "Raw TCP", "Raw UDP"]
+matrix = [
+    ("WHAT THE OPERATOR LINK NEEDS (design)",),
+    ("Opens in a web browser,\nnothing to install", "✓", "✓", "✗ needs a client\nprogram", "✗ needs our own\nprogram",
+     "✗ needs our own\nprogram"),
+    ("Every command gets\nits own answer", "✓ built in:\nrequest → answer", "– we would match\nthe answers", "✓ our reply topic\n+ cmd_id",
+     "✗ we would\nwrite it", "✗ we would\nwrite it"),
+    ("Live status without asking", "✗ page must\nkeep asking", "✓ pushed\nevery 0.5 s", "✓ published\nevery 1 s", "✓ possible", "✓ possible"),
+    ("A lost packet is sent again", "✓ (runs on TCP)", "✓ (runs on TCP)", "✓ (runs on TCP)\n+ PUBACK at QoS 1", "✓", "✗ lost for good"),
+    ("Login and per-user rules", "– not on\nour page", "– not on\nour page", "✓ login, topic rules,\nsignature", "✗ we would\nwrite them",
+     "✗ we would\nwrite them"),
+    ("Works while the broker is down", "✓", "✓", "✗", "✓", "✓"),
+    ("MEASURED (same hotspot, but gateway ↔ ESP32 B, not the operator PC)",),
+    ("95 % of round trips within", "not measured", "not measured", f"{stat['mqtt0']['p95']:.1f} ms (QoS 0)\n{stat['mqtt1']['p95']:.1f} ms (QoS 1)",
+     f"{stat['tcp']['p95']:.1f} ms", f"{stat['udp']['p95']:.1f} ms"),
+    ("OUR CHOICE",),
+    ("We use it for", "commands from\nthe web page", "live status on\nthe web page", "signed commands,\nshared status", "not used", "not used"),
+]
+fig = plt.figure(figsize=(14, 7.6))
+title(fig, "Gateway ↔ operator PC: the five allowed options, and why we use three of them",
+      f"Speed does not decide here: even the slowest one we measured ({slowest:.0f} ms) is about a tenth of the {GAP_MS} ms "
+      "between two status updates. What each job needs decides.")
+ax = sheet(fig, 0.9)
+xc = [0.0, 0.2, 0.36, 0.52, 0.69, 0.85]
+for x in xc[1:4]:
+    ax.add_patch(FancyBboxPatch((x - 0.008, 0.08), 0.142, 0.905, boxstyle="round,pad=0.003", fc=PICK, ec="none"))
+for x, h in zip(xc[1:], options):
+    ax.text(x, 0.97, h, fontweight="bold", va="top", color=INK, fontsize=11)
+yy = 0.9
+for row in matrix:
+    if len(row) == 1:
+        ax.text(0, yy, row[0], fontweight="bold", color=INK2, fontsize=9, va="top")
+        yy -= 0.05
+        continue
+    last = row[0] == "We use it for"
+    for x, t in zip(xc, row):
+        ax.text(x, yy, t, va="top", fontsize=9.6, color=INK, linespacing=1.3, fontweight="bold" if last else "normal")
+    yy -= 0.09 if "\n" in "".join(row) else 0.058
+    if not last:
+        ax.plot([0, 0.99], [yy + 0.016, yy + 0.016], color=GRID, lw=0.7)
+save(fig, "12_operator_link_options.png")
 
 (OUT.parent / "numbers_used.txt").write_text("\n".join(NUMBERS) + "\n", encoding="utf-8")
 print(f"wrote {len(list(OUT.glob('*.png')))} figures to {OUT}")
