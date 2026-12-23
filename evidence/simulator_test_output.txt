@@ -1,0 +1,188 @@
+
+--- Part 1: production over MQTT, normal simulator ---
+PASS  both stations online (A on serial, B on MQTT)
+PASS  Start accepted
+PASS  batch 1 completes: 10 inspected
+PASS  batch 1 verdicts follow (id + K) mod N
+PASS  operator cmd_id reaches ESP32 B (CONFIG) and A (START) unchanged, with delivery, acceptance, completion
+PASS  HTTP command whose cmd_id is not an operator id: refused (400) and logged
+PASS  queue fills to its capacity 2 and never above
+PASS  full-queue policy used (FULL, production blocked)
+PASS  batch 2 completes: 6 inspected
+PASS  queue stays near empty (0-1)
+PASS  Pause accepted, state Paused
+PASS  nothing produced while Paused
+PASS  Resume, then batch 3 completes
+PASS  Stop ends the batch with a partial report
+PASS  Start with N = 0 refused by ESP32 B
+PASS  state stays Idle after the refusal
+PASS  repeated command (same cmd_id) executed once
+PASS  CSV: one line per inspected part, no part twice
+PASS  CSV: every verdict follows the rule
+PASS  ESP32 B lost: Fault within 3.5 s, reason names ESP32 B
+PASS  the broker announced B's last will (offline)
+PASS  Stop from Fault returns to Idle with a report
+
+--- Part 2: lossy simulator (3 messages lost on purpose) ---
+PASS  batch completes with the right counts despite the losses
+PASS  the simulator really lost 3 messages
+PASS  lost OK: A sent the part again, gateway did not queue it twice
+PASS  lost JOB / DONE: gateway timed out and retried
+
+--- Part 7: the gateway itself is closed in the middle of a batch and started again ---
+PASS  gateway restarted: the same batch is taken over, in Fault
+PASS  gateway restarted: the batch completes, every part exactly once, counts follow the rule
+PASS  no batch left in the file after it completed
+
+29 of 29 checks passed in 36 s.
+Files of this test run: D:\mct431_tmp_compile\temp\mct431_basic_fiqsq77w
+
+
+--- Part 3: benchmark, every protocol ---
+PASS  benchmark refused while in Production mode
+PASS  switch to Benchmarking mode
+PASS  benchmark accepted: 6 protocols x 2 sizes
+PASS  serial: 100/100 valid answers at 16 and 128 bytes
+PASS  tcp: 100/100 valid answers at 16 and 128 bytes
+PASS  udp: 100/100 valid answers at 16 and 128 bytes
+PASS  mqtt0: 100/100 valid answers at 16 and 128 bytes
+PASS  mqtt1: 100/100 valid answers at 16 and 128 bytes
+PASS  modbus: 100/100 valid answers at 16 and 128 bytes
+PASS  achieved send rate recorded close to 50/s
+PASS  one raw CSV per run, one line per record
+PASS  summary.csv records the planned message count and that each run finished
+PASS  same run again (finished, same message count): skipped, with a hint to untick the box
+PASS  same condition with another message count: NOT skipped, it runs
+PASS  a run stopped halfway is saved as completed = no
+PASS  the stopped run is NOT skipped next time: it runs again and finishes
+PASS  plots: the stopped run and the other message count are left out and counted
+
+--- Part 4: controlled faults ---
+PASS  full matrix: normal AND every fault over all 3 sizes x 2 rates x 3 repetitions (108 + 432 runs)
+PASS  omit: 4 records not sent, the receiver reports 4 gaps
+PASS  duplicate: the receiver flags all 4 repeated records
+PASS  corrupt-after-CRC: all 4 caught by the CRC, the rest valid
+PASS  disconnect: records lost during the outage, recovery time measured (> 3 s outage)
+
+--- Part 5: MQTT operator commands and security ---
+PASS  signed MQTT command executed (mode -> benchmark)
+PASS  wrong key: rejected as unauthorised
+PASS  unknown user: rejected as unauthorised
+PASS  10-minute-old (replayed) command: rejected
+PASS  malformed command: rejected
+PASS  every rejection logged by the gateway
+PASS  mode unchanged by the rejected commands
+PASS  wrong broker password: login refused and logged
+PASS  broker logs each login with the client's address (shows which PC the operator used)
+PASS  gateway logs the address each HTTP command came from
+PASS  read-only user publishing a command: denied by the broker and logged
+Client is not connected. Socket: None). Last known Connection State: MQTT_CS_DISCONNECTED
+Client is not connected. Socket: None). Last known Connection State: MQTT_CS_DISCONNECTED
+PASS  the broker forwards with the lower of the two QoS: QoS 0 stays 0, QoS 1 stays 1
+PASS  client back before the broker noticed its loss: the old connection's last will is not published
+PASS  a login with a used client name and a wrong password: the real client still gets its messages
+PASS  a second login with the same client name: the older connection is closed, the newer one works
+PASS  operator MQTT status: the broker's stored copy is marked STORED, then LIVE updates, not stale
+PASS  gateway closed: operator MQTT status says GATEWAY OFFLINE (last will) and STALE, never LIVE
+
+39 of 39 checks passed in 130 s.
+Files of this test run: D:\mct431_tmp_compile\temp\mct431_bench_xxft8yqy
+
+
+--- Part 6: disconnect in the middle of a batch, reconnect, the batch continues ---
+PASS  A unplugged: Fault (safe state), reason names ESP32 A
+PASS  A unplugged: batch kept during the Fault, nothing produced
+PASS  A plugged in again: Running again by itself
+PASS  A unplugged: the SAME batch completes (16 inspected, counts follow the rule)
+PASS  A reset (port stays open): Fault (safe state), reason names ESP32 A restarted
+PASS  A reset: Running again by itself
+PASS  A reset: the SAME batch completes (12 inspected, counts follow the rule)
+PASS  A hangs (port stays open): Fault (safe state), reason names ESP32 A
+PASS  A hangs: port reopened and board reset, Running again by itself
+PASS  A hangs: the SAME batch completes (12 inspected, counts follow the rule)
+PASS  B switched off: Fault (safe state), reason names ESP32 B
+PASS  B switched on again: rule sent again, Running again by itself
+PASS  B switched off: the SAME batch completes (12 inspected, counts follow the rule)
+Client is not connected. Socket: None). Last known Connection State: MQTT_CS_DISCONNECTED
+PASS  B Wi-Fi lost: Fault (safe state), reason names ESP32 B
+PASS  B Wi-Fi back: Running again by itself
+PASS  B Wi-Fi lost: the SAME batch completes (8 inspected, counts follow the rule)
+PASS  B Wi-Fi lost: every part inspected exactly once by B (no duplicate execution)
+PASS  A unplugged while Paused: Fault (safe state), reason names ESP32 A
+PASS  A back while Paused: the batch is Paused again and nothing is produced
+PASS  Resume after the recovery accepted
+PASS  A unplugged while Paused: the SAME batch completes (10 inspected, counts follow the rule)
+PASS  broker closed: Fault (safe state), reason names ESP32 B
+PASS  broker started again: gateway and B reconnect, Running again by itself
+PASS  broker closed: the SAME batch completes (10 inspected, counts follow the rule)
+PASS  CSV after all the disconnects: every part of every batch exactly once, every verdict right
+PASS  the queue never holds more than its capacity, also after a recovery
+PASS  the log shows each recovery and how long the Fault lasted
+
+27 of 27 checks passed in 70 s.
+Files of this test run: D:\mct431_tmp_compile\temp\mct431_faults_prewzdpw
+
+
+--- Part 8: encryption ---
+PASS  TLS: the broker's certificate is accepted by a client that has our ca.crt
+PASS  TLS: a client without our ca.crt refuses the broker (so a false broker is refused too)
+PASS  both stations online over the encrypted link
+PASS  false, repeated, altered and moved messages: all 4 refused by the gateway
+PASS  each refusal is logged with its reason
+PASS  attack during a batch: the SAME batch completes, every part inspected exactly once
+PASS  a recorded command sent again: refused by ESP32 B
+PASS  the broker sees commands, answers and heartbeats, and none of it is readable
+PASS  with the key the same recording can be read
+
+--- Part 9: sleep ---
+PASS  no work: both stations go into idle mode
+PASS  idle: about 3 heartbeats in 12 s instead of 12, and still online
+PASS  Start wakes both stations
+PASS  B's sensor fails in the batch: Fault, B says it goes into deep sleep
+PASS  B asleep: it sends nothing at all, the batch is kept
+PASS  B's sensor good again: B wakes, Running again by itself
+PASS  B's sensor failure: the SAME batch completes, every part inspected exactly once
+PASS  A's sensor fails in the batch: Fault, A asleep
+PASS  A asleep: nothing produced, the gateway does not reset the board
+PASS  A's sensor good again: Running again by itself
+PASS  A's sensor failure: the SAME batch completes, every part inspected exactly once
+PASS  Start with a broken sensor: refused, with the reason
+
+21 of 21 checks passed in 49 s.
+Files of this test run: D:\mct431_tmp_compile\temp\mct431_secure_bg4z1pdk
+
+
+--- Part 10: two networks ---
+PASS  make_keys.py puts both networks into the firmware's secrets.h
+PASS  home network: both stations online, the relay is ready too
+PASS  home network gone in the middle of a batch: Fault
+PASS  ESP32 B joins the other network and the batch runs again, over the relay
+PASS  the wake-up report names the deep sleep
+PASS  home -> relay: the SAME batch completes, every part inspected exactly once
+PASS  the relay sees our messages under a random topic, and none of it is readable
+PASS  network benchmark refused while B is on the other network
+PASS  relay lost: Fault
+PASS  ESP32 B goes back to the home network, Running again
+PASS  relay -> home: the SAME batch completes, every part inspected exactly once
+PASS  no network: B sleeps, each nap longer than the last (2 s, then 5 s)
+PASS  network back: B is online again and reports its naps
+
+--- Part 11: wireless update ---
+PASS  only programs for ESP32 B are offered, with their version
+PASS  update with 'station_a.bin': refused
+PASS  update with '../keys/link.json': refused
+PASS  update with None: refused
+PASS  update to 1.5.1: sent, checked, restarted, running
+PASS  Start during an update: refused
+Client is not connected. Socket: None). Last known Connection State: MQTT_CS_DISCONNECTED
+PASS  network lost for 3 s during the update: it goes on where it stopped and finishes
+PASS  a program that cannot reach the gateway: B goes back to the old one, the page says so
+PASS  production works after the updates
+PASS  update during a batch: refused
+PASS  batch with a refused update: the SAME batch completes, every part inspected exactly once
+
+24 of 24 checks passed in 73 s.
+Files of this test run: D:\mct431_tmp_compile\temp\mct431_networks_aheiqtz0
+
+TOTAL: 140 of 140 checks passed in 145 s.
+
