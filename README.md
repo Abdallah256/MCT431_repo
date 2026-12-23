@@ -1,103 +1,125 @@
-# MCT431 Milestone 2: protocol migration, security and full benchmark (V1.0)
+# MCT431 V1.5: the production line, with five additions
 
-The Milestone 1 production line keeps running. **ESP32 A** makes numbered parts and sends them to the
-**gateway laptop** over a USB cable (SLIP, ATR frames, CRC-16). The gateway queues the parts and sends them to
-**ESP32 B**, which applies the examiner's rule *FAIL if (part_id + K) mod N == 0*.
+Team 10. V1.5 is Milestone 2 (folder `V1.0`) plus the five points in our notes. Everything Milestone 2 could do still works.
 
-Milestone 2 changes and adds:
+| Our note | What V1.5 does | Where in the code |
+|---|---|---|
+| 1. Idle / deep sleep | The stations save power when there is no work, and sleep when the sensor or the network fails. They resume by themselves. | both `.ino` files, `gateway.py` |
+| 2. Two isolated networks | ESP32 B on Hotspot A reaches the gateway on Hotspot B through a relay broker on the internet. | `station_b.ino`, `gateway.py`, `keys/networks.json` |
+| 3. Encryption | MQTT runs inside TLS, and every message is also sealed with AES-256-GCM. | `secure.py`, `broker.py`, `station_b.ino` |
+| 4. Wireless update | The operator page sends a new program to ESP32 B. A bad program is undone automatically. | `station_b.ino`, `gateway.py`, `firmware.py` |
+| 5. Dashboard | A live drawing of the line, trends, details of each unit. | `operator.html` |
 
-- **Production link to B: MQTT QoS 1**, through a broker on the gateway laptop (`broker.py`).
-- **Operator over MQTT**: signed commands and live status, next to the web page. Unauthorised or malformed
-  commands are rejected and logged.
-- **Benchmarking mode**: the same test record over USB serial, TCP, UDP, MQTT QoS 0/1 and Modbus TCP, across
-  the full test matrix, with integrity checks, error tallies and controlled fault tests.
-- **A disconnection interrupts a batch, it does not cancel it**: the line goes to Fault (safe state) and, when
-  the device is back, the same batch continues where it stopped (DESIGN.md section 2).
+## Start it
 
-**→ How it all works: [DESIGN.md](DESIGN.md).**
-**→ Set up a laptop: [SETUP.md](SETUP.md).**
-**→ Run the demo and the benchmark on the boards, step by step: [RUN_MILESTONE2.md](RUN_MILESTONE2.md).**
+- **Without the boards:** double-click `start_simulator.bat`.
+- **With the boards:** turn on the laptop's hotspot, plug in ESP32 A, double-click `start_boards.bat`, then power ESP32 B.
+- **Stop:** double-click `stop_mct431.bat`.
 
-| File | What |
-|---|---|
-| `station_a/station_a.ino` | ESP32 A: production station, plus the serial benchmark responder |
-| `station_b/station_b.ino` | ESP32 B: inspection over MQTT, plus the benchmark servers (TCP 6000, UDP 6001, Modbus 502, MQTT) |
-| `broker.py` | The MQTT broker (amqtt): login, topic rules, fixes for three amqtt bugs (DESIGN.md section 4) |
-| `gateway.py` | The gateway: production, modes, MQTT link, operator HTTP/WebSocket/MQTT, runs the benchmark |
-| `bench.py` | The benchmark harness: transports, the schedule, measurements, faults, CSV output |
-| `atr.py` | Shared byte formats: ATR, benchmark answer and status flags, SLIP, CRC-16 |
-| `modbus.py` | Our own Modbus TCP client and server logic, and the register map |
-| `operator.html` | The operator page: Production / Benchmarking mode, batch controls, benchmark panel with a results view (chart and tables) after each run, and a Justification tab with the figures from `justification/` |
-| `operator_mqtt.py` | Operator over MQTT (signed commands, status), including the unauthorised-command tests |
-| `simulator.py` | Optional fake ESP32 A and B speaking all the protocols, for testing without hardware |
-| `tests/run_tests.py` | Automated system test with the simulator, 93 checks, including disconnect-and-continue tests (about 4 minutes) |
-| `bench_plots.py` | Turns `bench_results/summary.csv` into tables and comparison plots |
-| `mct431.lua` | Wireshark add-on: Milestone 1 messages, simulated serial, benchmark records on TCP 6000 / UDP 6001 |
-| `annotate_mqtt.py`, `annotate_bench.py` | Add Wireshark packet comments to captures of the production link and of the benchmark |
-| `bench_results/` | The measurements of the real boards: raw CSV, `summary.csv`, tables and plots |
-| `evidence/` | Security and disconnect test records, annotated captures (`captures/`), the runs set aside and why (`bench_disturbed/`, `bench_first_matrix/`, `bench_before_nodelay/`) |
-| `batch_state.json` | Written while a batch runs, so a restarted gateway can continue it. Deleted when the batch ends |
-| `report/` | The Milestone 2 report |
-| `justification/` | The figures that justify our protocol choices (`figures/`), drawn from our own results by `make_figures.py`; every number used is in `numbers_used.txt`. The operator page's Justification tab shows them |
-| `capture_wifi.ps1`, `annotate_capture.py` | Capture the Wi-Fi links with Windows' pktmon (no Wireshark needed to record) |
-| `requirements.txt` | Python libraries: aiohttp, pyserial, paho-mqtt, amqtt |
+The page is at <http://localhost:8080>. V1.0 and V1.5 use the same ports, so only one can run at a time. Starting one closes the other.
 
-## Start with one double-click
+### First time with the boards
 
-| File | What it does |
-|---|---|
-| `start_simulator.bat` | **No boards.** Opens three windows: MCT431 1 broker, 2 simulator, 3 gateway. Then opens the operator page. |
-| `start_boards.bat` | **Real boards.** See the steps below. |
-| `stop_mct431.bat` | Closes all MCT431 windows. |
+Both boards need the V1.5 programs. Close the gateway first, because it holds ESP32 A's port.
 
-What `start_boards.bat` does:
-1. Checks the laptop's Mobile hotspot. If it is off, it opens the hotspot settings page and waits for you to turn it on.
-2. Finds ESP32 A's COM port by itself. To choose it yourself, run `start_boards.bat COM5`.
-3. Opens two windows, MCT431 1 broker and 2 gateway.
-4. Opens the operator page.
+1. `.venv\Scripts\python make_keys.py` makes the keys and writes `station_b/secrets.h`.
+2. `.venv\Scripts\python firmware.py upload A COM4`
+3. `.venv\Scripts\python firmware.py upload B COM11`
 
-Then power ESP32 B.
+Use your own COM numbers. The keys belong to one laptop: if you make new keys, upload ESP32 B again.
 
-Both start files:
-- First close any MCT431 windows left from last time, so double-clicking twice is safe.
-- Wait until each program is really ready before starting the next one.
-- On a new laptop, offer to create the Python environment (`.venv`).
+## 1. Idle and deep sleep
 
-The steps are in `start_mct431.ps1`.
+| What happens | ESP32 A (USB) | ESP32 B (Wi-Fi) |
+|---|---|---|
+| No work for 60 s | **Idle mode:** naps (light sleep) between heartbeats, one heartbeat every 4 s | **Idle mode:** slower processor (80 MHz), Wi-Fi sleeps between beacons, one heartbeat every 4 s |
+| Sensor failure | Naps and refuses to work until the sensor is good | **Deep sleep** until the sensor is good |
+| Network lost for 20 s | (it has a cable) | **Deep sleep:** wakes after 2, 5, 10, 20, then every 30 s to look for a network |
 
-## Quick start without hardware, by hand
+A failed board sends nothing except its few heartbeats, so it cannot flood the network. A batch that was running is kept. It continues with the same part numbers after the repair.
 
-```bash
-py -3 -m venv .venv
+**Why ESP32 A never goes into deep sleep:** the gateway talks to it over the USB cable, and in deep sleep it could not hear the gateway. Light sleep wakes on the first bytes.
+
+**Show it:**
+
+1. Start a batch. Hold the **BOOT button of ESP32 B**: this is our "broken sensor". The page turns red and shows ESP32 B asleep.
+2. Release the button. ESP32 B wakes, joins again, and the batch continues by itself.
+3. Turn the laptop's hotspot off for a minute during a batch, then on again. The ESP32 B panel then shows how many naps it took.
+4. Leave the line alone for a minute: both stations turn grey, "idle mode". Press Start: they wake.
+
+## 2. Two isolated networks
+
+Two hotspots cannot see each other: each one hides its devices behind its own address. So both sides call **out** to a relay broker on the internet, and it passes the messages on.
+
+```
+ESP32 B -> Hotspot A -> internet -> relay broker <- internet <- laptop with the gateway
 ```
 
-```bash
-.venv\Scripts\pip install -r requirements.txt
-```
+When ESP32 B looks for a network, it takes the laptop's hotspot first and Hotspot A if that one is missing. It then stays there while the connection works: to bring it back to the laptop's hotspot, turn that hotspot on and press ESP32 B's EN button while the line is Idle. The relay only sees sealed messages under a random name, so it cannot read or change them.
 
-Then three windows, in this order:
+**Set it up:** open `keys/networks.json`. Under `away`, type the name and password of Hotspot A (2.4 GHz). Under `relay`, type the relay's address. Run `make_keys.py`, upload ESP32 B, and restart the gateway.
 
-```bash
-.venv\Scripts\python broker.py
-```
+**Show it:** connect the laptop to Hotspot B (a second phone, or any Wi-Fi with internet). Turn the laptop's own hotspot off and Hotspot A on. The drawing moves ESP32 B's line to the relay. Then run a batch.
 
-```bash
-.venv\Scripts\python simulator.py
-```
+**Check before you show it:** Windows may move the laptop to Hotspot A by itself. The laptop must be on another network, or it proves nothing. Do not use a ping to ESP32 B's address as proof: on our mobile operator's network a stranger's device had the same private address and answered.
 
-```bash
-.venv\Scripts\python gateway.py socket://127.0.0.1:7000
-```
+The start script waits for the laptop's own hotspot. For this demo press Enter in its window to continue without it.
 
-Open http://localhost:8080. Production mode works as in Milestone 1. Switch to **Benchmarking** to run the
-benchmark.
+Benchmarks do not work over the relay: they need a direct connection.
 
-With the simulator, the benchmark results go to `bench_results_sim/`. With the boards they go to
-`bench_results/`, so simulator numbers can never mix with real ones. To plot the simulator results:
-`.venv\Scripts\python bench_plots.py bench_results_sim`.
+## 3. Encryption
 
-The automated test runs everything by itself (close the three windows first):
+There are two layers, and each has its own job:
 
-```bash
-.venv\Scripts\python tests\run_tests.py
-```
+- **TLS** (MQTTS, port 8883) protects the connection. ESP32 B checks the broker's certificate, so it cannot be tricked by a false broker.
+- **AES-256-GCM** protects each message from ESP32 B to the gateway, even inside a broker or relay. A changed message, a copied old message, or a message without the key is refused and counted on the page.
+
+**Show it:** in the broker window, or in Wireshark on port 8883, no message can be read. The Network panel counts checked and refused messages.
+
+**What is not encrypted (say it if asked):**
+
+- the USB cable to ESP32 A (someone would need to touch the cable; it has a CRC against errors, not against attackers)
+- the operator page, which is plain HTTP on our own hotspot
+- the benchmark records, which are a public test pattern. Those ports are open only while a benchmark runs.
+
+## 4. Wireless update
+
+1. `.venv\Scripts\python firmware.py update 1.5.1` builds ESP32 B's program as version 1.5.1 into `firmware/`.
+2. On the page, select **ESP32 B**, choose the file, press **Send to ESP32 B**.
+
+ESP32 B gets the program in sealed pieces, checks its SHA-256 fingerprint, and restarts into it. If the new program does not reach the gateway within 90 s, ESP32 B goes back to the old one. An update is possible only while the line is Idle.
+
+ESP32 A has no Wi-Fi link in our design, so it is updated by USB.
+
+## 5. The dashboard
+
+It follows the habit of real control rooms: grey while everything is normal, colour only when something needs the operator. Select a unit in the drawing to see its details. Point at a chart or a bar to read its values.
+
+## Tests
+
+`.venv\Scripts\python tests\run_tests.py` runs all checks against the simulator, in about two minutes. It uses other ports, so it can run beside the real system.
+
+## Seen on the real boards (22 December 2026)
+
+One batch of 300 parts with three failures in it. It continued by itself each time: 300 made, 300 inspected, 240 accepted, 60 rejected, no part missing and none counted twice.
+
+| Failure during the batch | What we saw | Line stopped for |
+|---|---|---|
+| Sensor of ESP32 B (BOOT held) | deep sleep, then it woke and joined again | 16.1 s |
+| Sensor of ESP32 A (BOOT held) | asleep, then awake | 10.1 s |
+| Laptop hotspot off, then on | 4 deep sleeps, joined 3 s after the hotspot was back | 73.3 s |
+
+The stop time includes the time we held the button or kept the hotspot off. The proof is in `logs/gateway_20261222_213356.log` and `logs/parts_20261222_213356.csv` (batch 4).
+
+**Two isolated networks:** the laptop on one phone's hotspot, ESP32 B on another phone's hotspot, messages through the public relay `broker.hivemq.com`. Batch of 50 parts: 50 made, 50 inspected, 40 accepted, 10 rejected, no fault, no part missing and none counted twice. A part took 1.8 s in the system (median, 3.3 s at most); on the laptop's own hotspot it takes about 0.8 s. The proof is in `logs/gateway_20261222_224303.log` and `logs/parts_20261222_224303.csv` (batch 2).
+
+## Honest limits
+
+- The relay is a free public server. It cannot read our messages, but it can be slow or offline.
+- A phone's mobile internet sometimes stops for some seconds. The page then shows ESP32 B offline, and a running batch goes to Fault and continues by itself. Keep the phone close, with a good signal.
+- Windows sometimes restarts the laptop's Wi-Fi card by itself when its internet is weak. That turns the hotspot off, and it can stay off. The page says so: turn the hotspot on again, and the batch continues.
+
+- We did not measure the power saved. The numbers in the ESP32 datasheet are for the chip alone; a development board uses more.
+- The "sensor" is the BOOT button, because our boards have no real sensor. Change `SENSOR_PIN` for a real one.
+- The Justification tab shows Milestone 2 measurements, taken before encryption. TLS and AES add some time to each message.
+- `keys/`, `station_b/secrets.h` and the files in `firmware/` contain secrets. Do not share them or put them in a repository.

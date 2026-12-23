@@ -3,166 +3,209 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>MCT431 Operator</title>
+<title>MCT431 production line</title>
 <script>
   // light or dark: the operator's last choice, else the computer's setting
   try { document.documentElement.dataset.theme = localStorage.getItem("mct431-theme")
           || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"); } catch (e) {}
 </script>
 <style>
+  /* Look: a plant control screen. Grey and quiet while everything is normal; colour appears only when something needs
+     the operator (red = fault, amber = attention). Blue marks what can be pressed or is selected. */
   :root {
-    --bg: #f3f5f8; --surface: #fff; --surface-2: #f5f7fa; --line: #e1e6ed; --line-2: #cbd4df;
-    --text: #15202c; --text-2: #46546a; --muted: #5f6b7a;
-    --accent: #2a78d6; --accent-soft: #e4eefb; --on-accent: #fff;
-    --good: #14774a; --good-soft: #e0f3e9; --warn: #925600; --warn-soft: #fcefd8; --bad: #bf3329; --bad-soft: #fbe6e4;
-    --idle: #5d6b7a; --idle-soft: #e8ecf1; --log-bg: #101820; --log-text: #d3dde8;
-    --shadow: 0 1px 2px rgba(16, 24, 40, .05), 0 1px 3px rgba(16, 24, 40, .06);
-    --radius: 12px; color-scheme: light;
+    --bg: #cfd3d1; --surface: #e2e5e3; --surface-2: #eceeed; --line: #b3b9b6; --line-2: #8e9692;
+    --text: #17201d; --text-2: #3a4541; --muted: #56615c;
+    --accent: #1f5f8b; --accent-soft: #d3e0e9; --on-accent: #fff;
+    --good: #2d5f49; --good-soft: #d6e0da; --warn: #7d4e00; --warn-soft: #f1dfba; --bad: #b01e14; --bad-soft: #f0cfcb;
+    --idle: #56615c; --idle-soft: #d8dcda; --log-bg: #eceeed; --log-text: #2a3431;
+    --metal: #f7f8f7; --metal-off: #c0c6c3; --ink: #29332f; --part: #29332f;
+    --shadow: none; --radius: 2px; color-scheme: light;
   }
   :root[data-theme=dark] {
-    --bg: #0d1218; --surface: #151c25; --surface-2: #1b2430; --line: #263241; --line-2: #354555;
-    --text: #e6edf4; --text-2: #b4c0cc; --muted: #8b97a5;
-    --accent: #3987e5; --accent-soft: #19304c; --on-accent: #fff;
-    --good: #3ccf8e; --good-soft: #11301f; --warn: #f0b04a; --warn-soft: #33270f; --bad: #ff7b70; --bad-soft: #3a1c1a;
-    --idle: #9aa7b5; --idle-soft: #222c38; --log-bg: #0a0f14; --log-text: #c9d4df;
-    --shadow: none; color-scheme: dark;
+    --bg: #15191a; --surface: #202627; --surface-2: #292f31; --line: #3a4345; --line-2: #5a6567;
+    --text: #e4e9e7; --text-2: #bac3c0; --muted: #95a19d;
+    --accent: #6cabd6; --accent-soft: #223a4a; --on-accent: #0d1a22;
+    --good: #8fc3a9; --good-soft: #24332c; --warn: #e9b04c; --warn-soft: #3a2e14; --bad: #ff7d70; --bad-soft: #48211d;
+    --idle: #95a19d; --idle-soft: #2c3335; --log-bg: #1a1f20; --log-text: #bac3c0;
+    --metal: #39423f; --metal-off: #262c2c; --ink: #c9d2ce; --part: #dfe6e3;
+    color-scheme: dark;
   }
   [hidden] { display: none !important; }
   * { box-sizing: border-box; }
-  body { margin: 0; font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
-         background: var(--bg); color: var(--text); -webkit-text-size-adjust: 100%; }
-  button, input { font: inherit; color: inherit; }
+  body { margin: 0; font: 15px/1.45 Bahnschrift, "DIN Alternate", "Segoe UI", Roboto, Arial, sans-serif;
+         background: var(--bg); color: var(--text); font-variant-numeric: tabular-nums; -webkit-text-size-adjust: 100%; }
+  button, input, select { font: inherit; color: inherit; }
   :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  code { font-family: ui-monospace, Consolas, monospace; font-size: .92em; background: var(--surface-2);
-         padding: 1px 5px; border-radius: 4px; }
-  .wrap { max-width: 1200px; margin: 0 auto; padding: 0 20px; }
+  code { font-family: Consolas, ui-monospace, monospace; font-size: .92em; background: var(--surface-2); padding: 1px 4px; }
+  .wrap { max-width: 1480px; margin: 0 auto; padding: 0 20px; }
   .muted { color: var(--muted); } .small { font-size: 13px; }
 
-  /* top bar: name, live link, gateway clock, theme; the two tabs below */
-  .topbar { position: sticky; top: 0; z-index: 20; background: var(--surface); border-bottom: 1px solid var(--line); }
-  .bar-row { display: flex; align-items: center; gap: 10px 16px; flex-wrap: wrap; padding-top: 12px; padding-bottom: 6px; }
-  .brand { display: flex; align-items: center; gap: 12px; margin-right: auto; }
-  .logo { width: 38px; height: 38px; border-radius: 10px; background: var(--accent); display: grid; place-items: center; flex: none; }
-  .brand h1 { font-size: 17px; line-height: 1.2; margin: 0; letter-spacing: -.01em; }
-  .brand p { margin: 0; font-size: 12.5px; color: var(--muted); }
-  .meta { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-  .clock { font-size: 13px; color: var(--muted); white-space: nowrap; }
-  .clock b { color: var(--text); font-variant-numeric: tabular-nums; }
-  .icon-btn { width: 36px; height: 36px; border-radius: 9px; border: 1px solid var(--line); background: var(--surface-2);
-              cursor: pointer; font-size: 16px; line-height: 1; }
-  .tabs { display: flex; gap: 2px; }
-  .tab { border: 0; background: none; padding: 10px 14px; cursor: pointer; color: var(--muted); font-weight: 650;
-         border-bottom: 2px solid transparent; margin-bottom: -1px; }
-  .tab:hover { color: var(--text); }
-  .tab[aria-selected=true] { color: var(--accent); border-bottom-color: var(--accent); }
-  @media (max-width: 700px) { .topbar { position: static; } }
+  /* top line: name, tabs, mode, clock */
+  .topbar { background: var(--surface); border-bottom: 1px solid var(--line-2); }
+  .bar-row { display: flex; align-items: stretch; flex-wrap: wrap; gap: 0 22px; min-height: 46px; }
+  .bar-row > * { display: flex; align-items: center; }
+  .brand { font-size: 17px; margin: 0; font-weight: 600; }
+  .brand span { color: var(--muted); font-weight: 400; margin-left: 10px; }
+  .tabs { gap: 2px; margin-right: auto; }
+  .tab { border: 0; background: none; padding: 0 12px; align-self: stretch; min-height: 44px; cursor: pointer; color: var(--text-2);
+         border-bottom: 3px solid transparent; border-top: 3px solid transparent; }
+  .tab:hover { color: var(--text); background: var(--surface-2); }
+  .tab[aria-selected=true] { color: var(--text); border-bottom-color: var(--accent); }
+  .meta { gap: 16px; font-size: 14px; color: var(--muted); flex-wrap: wrap; }
+  .clock b { color: var(--text); font-weight: 600; }
+  .icon-btn { border: 1px solid var(--line-2); background: none; padding: 4px 10px; cursor: pointer; font-size: 13px; color: var(--text-2); }
+  .icon-btn:hover { background: var(--surface-2); }
 
-  .pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; font-size: 12.5px;
-          font-weight: 650; background: var(--idle-soft); color: var(--idle); white-space: nowrap; }
-  .pill::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
-  .pill.on { background: var(--good-soft); color: var(--good); }
-  .pill.off { background: var(--bad-soft); color: var(--bad); }
-  .pill.warn { background: var(--warn-soft); color: var(--warn); }
+  /* small state words: a square, not a coloured pill, unless it is abnormal */
+  .pill { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; font-weight: 600; color: var(--text-2); white-space: nowrap; }
+  .pill::before { content: ""; width: 9px; height: 9px; border: 1.5px solid currentColor; }
+  .pill.on::before { background: currentColor; }
+  .pill.off { color: var(--bad); } .pill.off::before { background: currentColor; }
+  .pill.warn { color: var(--warn); } .pill.warn::before { background: currentColor; }
 
-  #stale { background: #b3261e; color: #fff; font-weight: 700; padding: 10px 20px; text-align: center; }
-  body.stale .live { opacity: .4; filter: grayscale(1); }
+  #stale { background: #b01e14; color: #fff; font-weight: 600; padding: 9px 20px; text-align: center; }
+  body.stale .live { opacity: .38; filter: grayscale(1); }
 
-  main.wrap { padding-top: 20px; padding-bottom: 56px; }
-  .stack > * + * { margin-top: 16px; }
-  .grid { display: grid; gap: 16px; }
-  .g-status { grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr); }
+  main.wrap { padding-top: 14px; padding-bottom: 48px; }
+  .stack > * + * { margin-top: 12px; }
+  .grid { display: grid; gap: 12px; }
   .g-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  @media (max-width: 880px) { .g-status, .g-2 { grid-template-columns: 1fr; } }
-
-  .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow);
-          padding: 18px 20px; min-width: 0; }
-  .card h2 { font-size: 12.5px; text-transform: uppercase; letter-spacing: .07em; color: var(--muted); margin: 0 0 12px; font-weight: 750; }
-  .card h2 .aside { text-transform: none; letter-spacing: 0; font-weight: 500; }
-  .card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; margin-bottom: 12px; }
+  @media (max-width: 880px) { .g-2 { grid-template-columns: 1fr; } }
+  .card { background: var(--surface); border: 1px solid var(--line); padding: 14px 16px; min-width: 0; }
+  .card h2, .fp h2 { font-size: 15px; margin: 0 0 10px; font-weight: 600; }
+  .card h2 .aside { font-weight: 400; }
+  .card-head { display: flex; align-items: baseline; justify-content: space-between; gap: 4px 12px; flex-wrap: wrap; margin-bottom: 10px; }
   .card-head h2 { margin: 0; }
-  .empty { padding: 26px 16px; text-align: center; color: var(--muted); font-size: 14px; border: 1px dashed var(--line-2); border-radius: 10px; }
-  .note { margin: 12px 0 0; padding: 10px 12px; border-radius: 8px; font-size: 13.5px; }
-  .note.warn { background: var(--warn-soft); color: var(--warn); }
-  .note.bad { background: var(--bad-soft); color: var(--bad); }
+  .empty { padding: 18px 0; color: var(--muted); font-size: 14px; }
+  .note { margin: 10px 0 0; padding: 8px 10px; font-size: 14px; border-left: 4px solid var(--line-2); background: var(--surface-2); }
+  .note.warn { border-color: var(--warn); background: var(--warn-soft); }
+  .note.bad { border-color: var(--bad); background: var(--bad-soft); }
 
-  /* mode switch */
-  .toolbar { display: flex; align-items: center; gap: 8px 14px; flex-wrap: wrap; }
-  .seg { display: inline-flex; flex-wrap: wrap; padding: 3px; background: var(--surface); border: 1px solid var(--line); border-radius: 11px; gap: 3px; }
-  .seg button { border: 0; background: none; padding: 7px 16px; border-radius: 8px; cursor: pointer; font-weight: 650; color: var(--text-2); }
+  /* the command band: state, what is going on, the four commands */
+  .band { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 8px 26px; align-items: center; background: var(--surface);
+          border: 1px solid var(--line); border-left: 10px solid var(--line-2); padding: 10px 16px; }
+  .band.Running { border-left-color: var(--ink); }
+  .band.Paused { border-left-color: #d08a00; }
+  .band.Fault { background: #b01e14; border-color: #b01e14; color: #fff; }
+  .band .state { font-size: 34px; line-height: 1.05; font-weight: 600; min-width: 4.4em; }
+  .band p { margin: 0; font-size: 15px; }
+  .band .cmds { display: flex; gap: 6px; flex-wrap: wrap; }
+  .band.Fault .btn { background: #fff; color: #17201d; border-color: #fff; }
+  .band.Fault .btn:disabled { background: transparent; color: #fff; border-color: rgba(255, 255, 255, .45); }
+  @media (max-width: 860px) { .band { grid-template-columns: 1fr; } }
+
+  .btn { display: inline-flex; align-items: center; gap: 6px; padding: 9px 16px; border: 1px solid var(--line-2); background: var(--surface-2);
+         font-weight: 600; cursor: pointer; border-radius: 2px; }
+  .btn:hover:not(:disabled) { border-color: var(--text); }
+  .btn:active:not(:disabled) { transform: translateY(1px); }
+  .btn:disabled { opacity: .5; cursor: default; }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+  .btn.danger { border-color: var(--bad); color: var(--bad); }
+  .seg { display: inline-flex; flex-wrap: wrap; border: 1px solid var(--line-2); }
+  .seg button { border: 0; background: none; padding: 5px 13px; cursor: pointer; color: var(--text-2); }
+  .seg button + button { border-left: 1px solid var(--line-2); }
   .seg button:hover { background: var(--surface-2); }
   .seg button[aria-pressed=true] { background: var(--accent); color: var(--on-accent); }
 
-  /* line state + connections */
-  .state { display: inline-flex; align-items: center; gap: 12px; font-size: 30px; font-weight: 800; letter-spacing: -.02em; color: var(--idle); }
-  .state::before { content: ""; width: 14px; height: 14px; border-radius: 50%; background: currentColor; box-shadow: 0 0 0 5px var(--idle-soft); }
-  .state.Running { color: var(--good); }
-  .state.Running::before { box-shadow: 0 0 0 5px var(--good-soft); animation: pulse 1.6s ease-in-out infinite; }
-  .state.Paused { color: var(--warn); } .state.Paused::before { box-shadow: 0 0 0 5px var(--warn-soft); }
-  .state.Fault { color: var(--bad); } .state.Fault::before { box-shadow: 0 0 0 5px var(--bad-soft); }
-  @keyframes pulse { 50% { box-shadow: 0 0 0 9px transparent; } }
-  .state-sub { margin: 8px 0 0; color: var(--muted); font-size: 13px; }
-  .fault-msg { margin: 12px 0 0; padding: 10px 12px; border-radius: 8px; background: var(--bad-soft); color: var(--bad); font-weight: 600; font-size: 14px; }
-  .devices { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-  .devices li { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 12px;
-                border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2); min-width: 0; }
-  .devices li > span { min-width: 0; }
-  .devices li > span b { display: block; font-size: 14px; }
-  .devices small { color: var(--muted); font-size: 12px; display: block; overflow-wrap: anywhere; }
-  @media (max-width: 520px) { .devices { grid-template-columns: 1fr; } }
+  /* the live drawing of the line, and the faceplate of what is selected in it */
+  .plant { display: grid; grid-template-columns: minmax(0, 1fr) 344px; gap: 12px; }
+  @media (max-width: 1080px) { .plant { grid-template-columns: 1fr; } }
+  .mimic { background: var(--surface); border: 1px solid var(--line); overflow-x: auto; display: grid; align-items: center; }
+  .mimic svg { display: block; width: 100%; min-width: 760px; height: auto; font-family: inherit; }
+  .mimic text { fill: var(--text); font-size: 14px; }
+  .mimic .t2 { fill: var(--muted); font-size: 12.5px; }
+  .mimic .big { font-size: 34px; font-weight: 600; }
+  .mimic .name { font-size: 16px; font-weight: 600; }
+  .body { fill: var(--metal); stroke: var(--ink); stroke-width: 1.6; }
+  .dark { fill: var(--ink); }
+  .thin { fill: none; stroke: var(--ink); stroke-width: 1.6; }
+  .belt { stroke: var(--ink); stroke-width: 1.6; fill: none; }
+  .cleat { stroke: var(--line-2); stroke-width: 4; stroke-dasharray: 3 11; fill: none; }
+  .moving .cleat { animation: belt .7s linear infinite; }
+  @keyframes belt { to { stroke-dashoffset: -14; } }
+  .working #ram { animation: ram var(--cycle, 1s) ease-in infinite; }
+  @keyframes ram { 0%, 55%, 100% { transform: none; } 78% { transform: translateY(24px); } }
+  .unit { cursor: pointer; outline: none; }
+  .unit .hit { fill: transparent; stroke: none; }
+  .unit:hover .hit { stroke: var(--line-2); stroke-width: 1; }
+  .unit:focus-visible .hit { stroke: var(--accent); stroke-width: 2.5; }
+  .unit.sel .hit { stroke: var(--accent); stroke-width: 2; }
+  .unit.quiet .body { fill: var(--metal-off); }
+  .unit.down .body { fill: var(--bad-soft); stroke: var(--bad); }
+  .unit.down .st { fill: var(--bad); font-weight: 600; }
+  .slot { fill: none; stroke: var(--line-2); stroke-dasharray: 4 3; }
+  .rack.full .slot { stroke: var(--warn); stroke-dasharray: none; stroke-width: 2; }
+  .rack.full .st { fill: var(--warn); font-weight: 600; }
+  .part { transition: transform .45s ease-in-out, opacity .4s; }
+  .part rect { fill: var(--part); }
+  .part text { fill: var(--surface); font-size: 12.5px; text-anchor: middle; font-weight: 600; }
+  .part.bad rect { fill: var(--surface); stroke: var(--part); stroke-width: 2.5; }
+  .part.bad text { fill: var(--text); }
+  .wire { fill: none; stroke: var(--ink); stroke-width: 2; }
+  .wire.radio { stroke-dasharray: 2 5; stroke-width: 3; }
+  .wire.off { stroke: var(--line-2); stroke-width: 1.4; }
+  .wire.broken { stroke: var(--bad); }
+  .lamp { fill: var(--ink); opacity: 0; transition: opacity .2s; } .lamp.on { opacity: .13; }
+  #scan { fill: var(--accent); }
+
+  .fp { background: var(--surface); border: 1px solid var(--line); display: flex; flex-direction: column; min-width: 0; }
+  .fp-tabs { display: grid; grid-template-columns: repeat(4, 1fr); border-bottom: 1px solid var(--line-2); }
+  .fp-tabs button { border: 0; background: none; padding: 9px 4px; cursor: pointer; color: var(--text-2); border-bottom: 3px solid transparent; }
+  .fp-tabs button:hover { background: var(--surface-2); }
+  .fp-tabs button[aria-selected=true] { color: var(--text); font-weight: 600; border-bottom-color: var(--accent); }
+  .fp-body { padding: 12px 14px 14px; }
+  .facts { margin: 0; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 14px; font-size: 14.5px; }
+  .facts dt { color: var(--muted); padding: 5px 0; border-bottom: 1px solid var(--line); }
+  .facts dd { margin: 0; padding: 5px 0; border-bottom: 1px solid var(--line); text-align: right; overflow-wrap: anywhere; }
+  .facts .bad { color: var(--bad); font-weight: 600; } .facts .warn { color: var(--warn); font-weight: 600; }
+  .fp h3 { font-size: 14.5px; margin: 16px 0 6px; font-weight: 600; }
+  .fp select { width: 100%; padding: 8px; border: 1px solid var(--line-2); background: var(--surface-2); border-radius: 2px; }
+  .fp .hint { font-size: 13px; color: var(--muted); margin: 8px 0 0; }
+
+  /* trends and the strip of inspected parts */
+  .trends { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px 26px; }
+  @media (max-width: 980px) { .trends { grid-template-columns: 1fr; } }
+  .chart { position: relative; min-width: 0; }
+  .chart h3 { font-size: 14px; margin: 0 0 2px; font-weight: 600; display: flex; gap: 14px; flex-wrap: wrap; align-items: baseline; }
+  .chart h3 span { font-weight: 400; font-size: 13px; color: var(--text-2); }
+  .chart h3 i { display: inline-block; width: 16px; height: 0; border-top: 2.5px solid; vertical-align: 4px; margin-right: 5px; }
+  .chart svg { display: block; width: 100%; height: 132px; touch-action: pan-y; }
+  .chart text { fill: var(--muted); font-size: 11.5px; }
+  .gridline { stroke: var(--line); stroke-width: 1; }
+  .faultband { fill: var(--bad); opacity: .16; }
+  .cross { stroke: var(--text); stroke-width: 1; }
+  .tip { position: absolute; z-index: 5; pointer-events: none; background: var(--text); color: var(--surface); font-size: 13px;
+         padding: 6px 9px; line-height: 1.4; white-space: nowrap; }
+  .strip { display: flex; align-items: flex-end; gap: 3px; height: 88px; border-bottom: 1.5px solid var(--ink); position: relative; }
+  .strip button { flex: 1 1 0; max-width: 20px; min-width: 3px; padding: 0; border: 1.5px solid var(--ink); border-bottom: 0; background: var(--ink); cursor: default; }
+  .strip button.fail { background: transparent; }
+  .strip button:hover, .strip button:focus-visible { border-color: var(--accent); }
+
+  .kpi { padding: 8px 10px; background: var(--surface-2); border: 1px solid var(--line); min-width: 0; }
+  .kpi span { display: block; font-size: 13px; color: var(--muted); }
+  .kpi b { display: block; font-size: 19px; font-weight: 600; overflow-wrap: anywhere; }
+  .kpi small { color: var(--muted); font-size: 12.5px; }
+  .report { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 8px; }
+  .prog-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-top: 12px; }
+  .prog-head.first { margin-top: 0; }
+  .prog-head span { color: var(--text-2); } .prog-head b { font-weight: 600; text-align: right; }
+  .bar { height: 12px; background: var(--surface-2); border: 1px solid var(--line-2); overflow: hidden; margin-top: 5px; }
+  .bar i { display: block; height: 100%; width: 0; background: var(--ink); transition: width .4s ease; }
 
   /* forms */
-  .form-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
-  @media (max-width: 1100px) { .form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-  .field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; font-weight: 650; color: var(--text-2); min-width: 0; }
-  .field small { font-weight: 400; color: var(--muted); font-size: 12px; }
+  .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .field { display: flex; flex-direction: column; gap: 3px; font-size: 13.5px; color: var(--text-2); min-width: 0; }
+  .field small { color: var(--muted); font-size: 12.5px; }
   .input { position: relative; }
-  .field input { width: 100%; padding: 8px 11px; border: 1px solid var(--line-2); border-radius: 8px; background: var(--surface);
-                 font-size: 15px; font-variant-numeric: tabular-nums; }
-  .field input:focus { border-color: var(--accent); outline: none; box-shadow: 0 0 0 3px var(--accent-soft); }
-  .input em { position: absolute; right: 10px; top: 50%; transform: translateY(-50%); font-style: normal; color: var(--muted);
-              font-size: 13px; pointer-events: none; }
-  .input.unit input { padding-right: 36px; }
-  .rule { margin: 14px 0 0; padding: 10px 12px; border-radius: 8px; background: var(--surface-2); border: 1px dashed var(--line-2);
-          font-size: 13.5px; color: var(--text-2); }
-  .rule span { display: block; color: var(--muted); font-size: 12.5px; margin-top: 2px; }
+  .field input { width: 100%; padding: 7px 9px; border: 1px solid var(--line-2); background: var(--surface-2); font-size: 16px; border-radius: 2px; }
+  .field input:focus { border-color: var(--accent); outline: 1px solid var(--accent); }
+  .input em { position: absolute; right: 9px; top: 50%; transform: translateY(-50%); font-style: normal; color: var(--muted); font-size: 13px; pointer-events: none; }
+  .input.unit-ms input { padding-right: 34px; }
+  .rule { margin: 12px 0 0; font-size: 14px; color: var(--text-2); }
+  .rule span { display: block; color: var(--muted); font-size: 13px; margin-top: 2px; }
   .check { display: flex; gap: 8px; align-items: flex-start; font-size: 14px; margin-top: 12px; cursor: pointer; }
-  .check input { width: 18px; height: 18px; accent-color: var(--accent); margin: 2px 0 0; flex: none; }
-  .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 16px; }
-  .btn { display: inline-flex; align-items: center; gap: 6px; padding: 9px 18px; border-radius: 9px; border: 1px solid var(--line-2);
-         background: var(--surface); font-weight: 650; cursor: pointer; }
-  .btn:hover { background: var(--surface-2); }
-  .btn:active { transform: translateY(1px); }
-  .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
-  .btn.primary:hover { filter: brightness(1.08); }
-  .btn.danger { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 45%, var(--line)); }
-  .btn.danger:hover { background: var(--bad-soft); }
-
-  /* progress bars, counters, the queue */
-  .prog-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: 13.5px; margin-top: 12px; }
-  .prog-head.first { margin-top: 0; }
-  .prog-head span { color: var(--text-2); font-weight: 650; }
-  .prog-head b { font-variant-numeric: tabular-nums; text-align: right; }
-  .bar { height: 10px; border-radius: 99px; background: var(--surface-2); border: 1px solid var(--line); overflow: hidden; margin-top: 6px; }
-  .bar i { display: block; height: 100%; width: 0; background: var(--accent); border-radius: 99px; transition: width .4s ease; }
-  .kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-top: 16px; }
-  .kpi { padding: 10px 12px; border-radius: 10px; background: var(--surface-2); border: 1px solid var(--line); min-width: 0; }
-  .kpi span { display: block; font-size: 12px; color: var(--muted); font-weight: 650; }
-  .kpi b { display: block; font-size: 21px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-  .kpi small { color: var(--muted); font-size: 12px; }
-  .kpi.warn b { color: var(--warn); }
-  .report { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; }
-  .report .kpi b { font-size: 18px; }
-  @media (max-width: 520px) { .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-  .flow { display: flex; gap: 10px 14px; flex-wrap: wrap; align-items: flex-end; margin-top: 16px; }
-  .flow-label { font-size: 12px; font-weight: 650; color: var(--muted); margin-bottom: 6px; }
-  .flow-arrow { color: var(--muted); font-size: 18px; padding-bottom: 5px; }
-  .slots { display: flex; flex-wrap: wrap; gap: 6px; }
-  .slot, .station { min-width: 44px; height: 34px; padding: 0 8px; border-radius: 7px; border: 1.5px dashed var(--line-2);
-                    display: grid; place-items: center; font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; }
-  .slot.full { border: 1.5px solid var(--accent); background: var(--accent-soft); color: var(--accent); }
-  .station { min-width: 72px; border-style: solid; color: var(--muted); }
-  .station.busy { border-color: var(--good); background: var(--good-soft); color: var(--good); }
-  .settings-line { margin: 14px 0 0; font-size: 13px; color: var(--muted); }
+  .check input { width: 18px; height: 18px; accent-color: var(--accent); margin: 1px 0 0; flex: none; }
+  .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
 
   /* benchmark plan: tick boxes drawn as chips */
   .chip-row { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 6px 12px; align-items: start; padding: 10px 0;
@@ -172,7 +215,7 @@
   .chips { display: flex; flex-wrap: wrap; gap: 6px; }
   .chip { position: relative; }
   .chip input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; }
-  .chip span { display: inline-block; padding: 4px 12px; border-radius: 99px; border: 1px solid var(--line-2); font-size: 13.5px;
+  .chip span { display: inline-block; padding: 4px 12px; border-radius: 2px; border: 1px solid var(--line-2); font-size: 13.5px;
                font-weight: 600; color: var(--text-2); background: var(--surface); }
   .chip input:checked + span { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
   .chip input:checked + span::before { content: "\2713\00a0"; }
@@ -189,7 +232,7 @@
   .filters { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; margin-bottom: 14px; }
   .filter { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-2); font-weight: 650; }
   .filter .seg button { padding: 4px 11px; font-size: 13px; }
-  .filter .one { padding: 4px 11px; border-radius: 8px; background: var(--surface-2); border: 1px solid var(--line); font-weight: 600; }
+  .filter .one { padding: 4px 11px; border-radius: 0; background: var(--surface-2); border: 1px solid var(--line); font-weight: 600; }
   .r-tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
   @media (max-width: 640px) { .r-tiles { grid-template-columns: 1fr; } }
   .sub { font-size: 14px; font-weight: 700; margin: 22px 0 2px; }
@@ -217,12 +260,12 @@
   .rt-ticks span:first-child { transform: none; }
   .rt-ticks span:last-child { transform: translateX(-100%); }
   .rt-tip { position: absolute; z-index: 5; pointer-events: none; background: var(--text); color: var(--surface); font-size: 12.5px;
-            line-height: 1.45; padding: 8px 11px; border-radius: 8px; box-shadow: 0 6px 18px rgba(0, 0, 0, .2); max-width: 320px; }
+            line-height: 1.45; padding: 8px 11px; border-radius: 0; box-shadow: 0 6px 18px rgba(0, 0, 0, .2); max-width: 320px; }
   @media (max-width: 560px) {
     .rt-row, .rt-axis { grid-template-columns: 74px minmax(0, 1fr) 86px; gap: 8px; }
     .rt-name, .rt-val { font-size: 12px; }
   }
-  .table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; }
+  .table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 0; }
   table { border-collapse: collapse; width: 100%; font-size: 13px; font-variant-numeric: tabular-nums; }
   th, td { padding: 8px 10px; text-align: right; white-space: nowrap; border-bottom: 1px solid var(--line); }
   th { background: var(--surface-2); font-size: 12px; color: var(--text-2); font-weight: 700; }
@@ -236,18 +279,18 @@
   th.l, td.l { text-align: left; }
   tr.open td, tbody tr.open:hover td { background: var(--bad-soft); color: var(--bad); font-weight: 600; }
   .meter-cell { display: inline-flex; align-items: center; gap: 8px; }
-  .meter { width: 60px; height: 6px; border-radius: 9px; background: var(--surface-2); border: 1px solid var(--line); overflow: hidden; }
+  .meter { width: 60px; height: 6px; border-radius: 0; background: var(--surface-2); border: 1px solid var(--line); overflow: hidden; }
   .meter i { display: block; height: 100%; background: var(--good); }
   .meter i.warn { background: var(--warn); } .meter i.bad { background: var(--bad); }
   details.all { margin-top: 18px; }
   details.all summary { cursor: pointer; font-weight: 650; color: var(--accent); font-size: 14px; margin-bottom: 10px; }
 
-  .log { margin: 0; background: var(--log-bg); color: var(--log-text); border-radius: 10px; padding: 12px 14px; height: 280px; overflow: auto;
-         font: 12.5px/1.6 ui-monospace, "Cascadia Mono", Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
-  .log .l-bad { color: #ff8f85; } .log .l-good { color: #7fe0b2; }
+  .log { margin: 0; background: var(--log-bg); color: var(--log-text); border-radius: 0; padding: 10px 12px; border: 1px solid var(--line); height: 260px; overflow: auto;
+         font: 13px/1.6 Consolas, ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .log .l-bad { color: var(--bad); } .log .l-good { font-weight: 700; }
 
   .toast { position: fixed; left: 50%; bottom: 20px; z-index: 30; transform: translate(-50%, 16px); opacity: 0; pointer-events: none;
-           width: max-content; max-width: min(640px, calc(100vw - 32px)); padding: 12px 16px; border-radius: 10px; font-size: 14px;
+           width: max-content; max-width: min(640px, calc(100vw - 32px)); padding: 12px 16px; border-radius: 0; font-size: 14px;
            background: var(--surface); border: 1px solid var(--line-2); border-left: 4px solid var(--muted);
            box-shadow: 0 10px 30px rgba(0, 0, 0, .2); transition: opacity .2s, transform .2s; cursor: pointer; }
   .toast.show { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; }
@@ -262,7 +305,7 @@
   .j-head .note { max-width: 780px; margin-top: 12px; }
   .j-tools { display: flex; align-items: center; gap: 12px; }
   /* the quiet button that hides every text under the figures while presenting (removed, not blurred) */
-  .ghost { width: 28px; height: 28px; border: 0; border-radius: 7px; background: none; color: var(--muted); opacity: .3;
+  .ghost { width: 28px; height: 28px; border: 0; border-radius: 0; background: none; color: var(--muted); opacity: .3;
            cursor: pointer; font-size: 15px; line-height: 1; }
   .ghost:hover, .ghost:focus-visible { opacity: 1; background: var(--surface-2); }
   .clean .fig-body, .clean .notes, .clean .j-tools .check, dialog.clean .v-text { display: none !important; }
@@ -274,16 +317,16 @@
   .fig-thumb { display: block; width: 100%; padding: 10px; border: 0; border-bottom: 1px solid var(--line); background: #fff; cursor: zoom-in; }
   .fig-thumb img { display: block; width: 100%; height: 250px; object-fit: contain; }
   .fig-body { padding: 14px 18px 18px; font-size: 14px; color: var(--text-2); }
-  .fig-no { font-size: 12px; font-weight: 750; letter-spacing: .06em; text-transform: uppercase; color: var(--accent); }
+  .fig-no { font-size: 12px; font-weight: 750; color: var(--accent); }
   .fig-body h3 { margin: 2px 0 6px; font-size: 16.5px; color: var(--text); line-height: 1.3; }
   .fig-body p, .v-text p, #j-closing p { margin: 6px 0 0; }
   blockquote { margin: 6px 0 0; padding: 8px 12px; border-left: 3px solid var(--accent); background: var(--surface-2);
-               border-radius: 0 8px 8px 0; color: var(--text); }
+               border-radius: 0; color: var(--text); }
   .notes { display: none; margin-top: 12px; padding-top: 10px; border-top: 1px dashed var(--line-2); }
   .notes-on .notes { display: block; }
-  .notes-tag { font-size: 11.5px; font-weight: 750; letter-spacing: .07em; text-transform: uppercase; color: var(--warn); }
+  .notes-tag { font-size: 11.5px; font-weight: 750; color: var(--warn); }
   dialog.viewer { width: min(1180px, 96vw); max-height: 94vh; padding: 0; overflow: auto; border: 1px solid var(--line);
-                  border-radius: 14px; background: var(--surface); color: var(--text); box-shadow: 0 24px 64px rgba(0, 0, 0, .35); }
+                  border-radius: 0; background: var(--surface); color: var(--text); box-shadow: 0 24px 64px rgba(0, 0, 0, .35); }
   dialog.viewer::backdrop { background: rgba(8, 12, 18, .72); }
   .v-head { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 12px;
             padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--surface); }
@@ -299,111 +342,157 @@
 <body>
 <header class="topbar">
   <div class="wrap bar-row">
-    <div class="brand">
-      <div class="logo" aria-hidden="true">
-        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <rect x="3" y="7" width="5" height="5" rx="1"/><rect x="10" y="7" width="5" height="5" rx="1"/>
-          <path d="M2 15h20"/><circle cx="6" cy="18.5" r="1.3"/><circle cx="12" cy="18.5" r="1.3"/><circle cx="18" cy="18.5" r="1.3"/>
-          <path d="M17.5 9.5h4m-1.6-1.6 1.6 1.6-1.6 1.6"/>
-        </svg>
-      </div>
-      <div><h1>MCT431 Production Line</h1><p>Operator console &middot; Team 10</p></div>
-    </div>
+    <h1 class="brand">MCT431 production line<span>Team 10</span></h1>
+    <nav class="tabs" role="tablist" aria-label="Page">
+      <button class="tab" role="tab" id="t-console" aria-controls="tab-console">Console</button>
+      <button class="tab" role="tab" id="t-justification" aria-controls="tab-justification">Justification</button>
+    </nav>
     <div class="meta">
+      <span class="seg" role="group" aria-label="Mode" title="The mode can change only while Idle and no benchmark is running">
+        <button id="m-production" aria-pressed="true" onclick="sendCommand('mode', {mode: 'production'})">Production</button>
+        <button id="m-benchmark" aria-pressed="false" onclick="sendCommand('mode', {mode: 'benchmark'})">Benchmarking</button>
+      </span>
       <span class="clock">Gateway clock <b id="gw-time">-</b></span>
-      <span class="clock">Live link <b id="ws" class="pill">connecting</b></span>
-      <button id="theme" class="icon-btn" type="button" aria-label="Switch between light and dark" title="Light / dark">&#9680;</button>
+      <span class="clock">Page <b id="ws" class="pill">connecting</b></span>
+      <button id="theme" class="icon-btn" type="button">Light / dark</button>
     </div>
   </div>
-  <nav class="wrap tabs" role="tablist" aria-label="Page">
-    <button class="tab" role="tab" id="t-console" aria-controls="tab-console">Console</button>
-    <button class="tab" role="tab" id="t-justification" aria-controls="tab-justification">Justification</button>
-  </nav>
 </header>
 <div id="stale" role="alert" hidden></div>
 
 <main class="wrap">
 <!-- ============================================================== CONSOLE -->
 <section id="tab-console" role="tabpanel" aria-labelledby="t-console" class="stack">
-  <div class="toolbar">
-    <div class="seg" role="group" aria-label="Mode">
-      <button id="m-production" aria-pressed="true" onclick="sendCommand('mode', {mode: 'production'})">Production</button>
-      <button id="m-benchmark" aria-pressed="false" onclick="sendCommand('mode', {mode: 'benchmark'})">Benchmarking</button>
-    </div>
-    <span class="small muted">The mode can change only while Idle and no benchmark is running.</span>
-  </div>
-
-  <div class="grid g-status live">
-    <div class="card">
-      <h2>Line state</h2>
-      <div id="state" class="state">?</div>
-      <p id="mode-text" class="state-sub"></p>
-      <p id="fault" class="fault-msg" hidden></p>
-    </div>
-    <div class="card">
-      <h2>Connections</h2>
-      <ul class="devices">
-        <li><span><b>ESP32 A</b><small>production station &middot; USB serial</small></span><b id="A" class="pill">?</b></li>
-        <li><span><b>ESP32 B</b><small id="b_ip">inspection station &middot; Wi-Fi</small></span><b id="B" class="pill">?</b></li>
-        <li><span><b>MQTT broker</b><small>jobs, commands, status</small></span><b id="mqtt" class="pill">?</b></li>
-        <li><span><b>Laptop hotspot</b><small>Wi-Fi for ESP32 B and the operator PC</small></span><b id="hotspot" class="pill">?</b></li>
-      </ul>
+  <div id="band" class="band live">
+    <div id="state" class="state">?</div>
+    <p id="band-text" aria-live="polite"></p>
+    <div class="cmds" id="cmds">
+      <button class="btn primary" id="c-start" onclick="sendCommand('start')">Start</button>
+      <button class="btn" id="c-pause" onclick="sendCommand('pause')">Pause</button>
+      <button class="btn" id="c-resume" onclick="sendCommand('resume')">Resume</button>
+      <button class="btn danger" id="c-stop" onclick="sendCommand('stop')">Stop</button>
     </div>
   </div>
 
   <!-- ---------------------------------------------------------- production mode -->
   <div id="production" class="stack">
+    <div class="plant">
+      <div class="mimic live">
+        <svg viewBox="0 0 1000 420" id="line" role="group" aria-label="Live drawing of the production line. Select a unit to see its details.">
+          <!-- belts -->
+          <g id="belt1"><path class="belt" d="M166 176H300M166 190H300"/><path class="cleat" d="M168 183H300"/></g>
+          <g id="belt2"><path class="belt" d="M640 176H690M640 190H690"/><path class="cleat" d="M642 183H690"/></g>
+          <path class="belt" d="M826 168 L880 118M826 176 L880 226"/>
+
+          <!-- ESP32 A: a press that makes the parts -->
+          <g class="unit" id="u-A" data-fp="A" role="button" tabindex="0" aria-label="ESP32 A, production station">
+            <rect class="hit" x="14" y="14" width="164" height="216"/>
+            <path class="body" d="M36 82H150V104H122V166H150V198H36V166H60V104H36Z"/>
+            <g id="ram"><path class="body" d="M80 96H104V126H112V136H72V126H80Z"/></g>
+            <path class="dark" d="M64 166H120V160H64Z"/>
+            <text class="name" x="24" y="38">ESP32 A</text><text class="t2" x="24" y="56">makes the parts</text>
+            <text class="st" id="st-A" x="24" y="220">?</text>
+          </g>
+
+          <!-- the queue -->
+          <g class="unit rack" id="u-queue" data-fp="batch" role="button" tabindex="0" aria-label="Queue">
+            <rect class="hit" x="296" y="96" width="348" height="134"/>
+            <text class="name" x="306" y="120">Queue</text><text class="t2" id="q-count" x="634" y="120" text-anchor="end"></text>
+            <g id="slots"></g>
+            <path class="belt" d="M304 200H636"/>
+            <text class="st" id="st-queue" x="306" y="220"></text>
+          </g>
+
+          <!-- ESP32 B: an inspection head over the part -->
+          <g class="unit" id="u-B" data-fp="B" role="button" tabindex="0" aria-label="ESP32 B, inspection station">
+            <rect class="hit" x="682" y="14" width="156" height="216"/>
+            <path class="body" d="M700 82H820V104H784V120H736V104H700Z"/>
+            <path class="body" d="M700 176H820V198H700Z"/>
+            <path class="thin" d="M708 104V176M812 104V176"/>
+            <path class="lamp" id="lamp" d="M740 120H780L800 176H720Z"/>
+            <rect x="700" y="201" width="120" height="4" fill="var(--line)"/><rect id="scan" x="700" y="201" width="120" height="4" style="transform-origin: 700px 0; transform: scaleX(0)"/>
+            <text class="name" x="692" y="38">ESP32 B</text><text class="t2" x="692" y="56">inspects them</text>
+            <text class="st" id="st-B" x="692" y="223">?</text>
+          </g>
+
+          <!-- the two bins -->
+          <path class="thin" d="M880 88V146H984V88"/><text class="t2" x="880" y="78">accepted</text><text class="big" id="n-pass" x="952" y="131" text-anchor="middle">0</text>
+          <path class="thin" d="M880 196V254H984V196"/><text class="t2" x="880" y="272">rejected</text><text class="big" id="n-fail" x="952" y="239" text-anchor="middle">0</text>
+
+          <!-- parts travel on top of everything above -->
+          <g id="parts"></g>
+
+          <!-- the networks underneath -->
+          <path class="wire" id="w-usb" d="M92 232V345H400"/>
+          <text class="t2" x="108" y="336">USB cable, CRC-16</text>
+          <path class="wire radio" id="w-home" d="M600 345H760V232"/>
+          <path class="wire radio off" id="w-relay" d="M600 372H700M800 372H812V232"/>
+          <g class="unit" id="u-link" data-fp="link" role="button" tabindex="0" aria-label="Gateway and networks">
+            <rect class="hit" x="392" y="300" width="216" height="96"/>
+            <path class="body" d="M400 308H600V388H400Z"/>
+            <text class="name" x="414" y="332">Gateway</text><text class="t2" x="414" y="351">this laptop, MQTT broker</text>
+            <g id="lock"><path class="thin" d="M417 372V368A4 4 0 0 1 425 368V372"/><path class="dark" d="M414 372H428V382H414Z"/></g>
+            <text class="st" id="st-link" x="436" y="381">?</text>
+          </g>
+          <text class="t2" x="616" y="336" id="t-home">hotspot, TLS</text>
+          <g id="relay-box"><path class="body" d="M700 358H800V386H700Z"/><text class="t2" x="750" y="377" text-anchor="middle">relay broker</text></g>
+          <text class="t2" x="700" y="404" id="t-relay"></text>
+        </svg>
+      </div>
+
+      <div class="fp">
+        <div class="fp-tabs" role="tablist" aria-label="Details">
+          <button role="tab" data-fp="batch">Batch</button><button role="tab" data-fp="A">ESP32 A</button>
+          <button role="tab" data-fp="B">ESP32 B</button><button role="tab" data-fp="link">Network</button>
+        </div>
+        <div class="fp-body" data-panel="batch">
+          <h2>Settings of the next batch</h2>
+          <div class="form-grid">
+            <label class="field">Target parts<span class="input"><input id="target" value="10" inputmode="numeric"></span><small>1 to 1000</small></label>
+            <label class="field">Queue capacity<span class="input"><input id="capacity" value="3" inputmode="numeric"></span><small>1 to 100</small></label>
+            <label class="field">Cycle time<span class="input unit-ms"><input id="cycle_ms" value="500" inputmode="numeric"><em>ms</em></span><small>50 to 60000</small></label>
+            <label class="field">Inspection time<span class="input unit-ms"><input id="inspect_ms" value="1000" inputmode="numeric"><em>ms</em></span><small>0 to 60000</small></label>
+            <label class="field">N<span class="input"><input id="N" value="5" inputmode="numeric"></span><small>1 to 10000</small></label>
+            <label class="field">K<span class="input"><input id="K" value="2" inputmode="numeric"></span><small>0 to 10000</small></label>
+          </div>
+          <div class="rule">A part fails when (part id + K) mod N = 0.<span id="rule-eg"></span></div>
+        </div>
+        <div class="fp-body live" data-panel="A"><h2>ESP32 A, production station</h2><dl class="facts" id="f-A"></dl>
+          <p class="hint">Hold the board's BOOT button to break its production sensor; release it to repair it. Without work for 60 s it naps between heartbeats.</p></div>
+        <div class="fp-body" data-panel="B"><h2>ESP32 B, inspection station</h2><dl class="facts live" id="f-B"></dl>
+          <h3>Wireless update</h3>
+          <div id="ota-pick"><select id="ota-file" aria-label="Program to send"></select>
+            <div class="actions" style="margin-top:8px"><button class="btn" id="ota-go">Send to ESP32 B</button></div></div>
+          <div id="ota-run" class="live" hidden><div class="prog-head first"><span id="ota-text"></span><b id="ota-pct"></b></div><div class="bar"><i id="ota-bar"></i></div></div>
+          <p id="ota-end" class="note" hidden></p>
+          <p class="hint">Hold the board's BOOT button to break its inspection sensor; release it to repair it.</p></div>
+        <div class="fp-body live" data-panel="link"><h2>Gateway and networks</h2><dl class="facts" id="f-link"></dl>
+          <p class="hint">Every message to and from ESP32 B is sealed with AES-256-GCM. A message that was changed, copied or sent without the key is refused and counted here.</p></div>
+      </div>
+    </div>
+
+    <div class="card live">
+      <div class="card-head"><h2>Trends</h2><span class="seg" role="group" aria-label="Time range"><button data-range="120" aria-pressed="true">2 min</button><button data-range="600" aria-pressed="false">10 min</button></span></div>
+      <div class="trends">
+        <div class="chart" id="ch-queue"></div><div class="chart" id="ch-parts"></div><div class="chart" id="ch-rssi"></div>
+      </div>
+      <p class="small muted" style="margin:6px 0 0">Red bands: the line was in Fault.</p>
+    </div>
+
     <div class="grid g-2">
-      <div class="card">
-        <h2>Batch settings <span class="aside muted">&middot; values given by the examiner</span></h2>
-        <div class="form-grid">
-          <label class="field">Target parts<span class="input"><input id="target" value="10" inputmode="numeric"></span><small>1 to 1000</small></label>
-          <label class="field">Queue capacity<span class="input"><input id="capacity" value="3" inputmode="numeric"></span><small>1 to 100</small></label>
-          <label class="field">Cycle time<span class="input unit"><input id="cycle_ms" value="500" inputmode="numeric"><em>ms</em></span><small>50 to 60000</small></label>
-          <label class="field">Inspection time<span class="input unit"><input id="inspect_ms" value="1000" inputmode="numeric"><em>ms</em></span><small>0 to 60000</small></label>
-          <label class="field">N<span class="input"><input id="N" value="5" inputmode="numeric"></span><small>1 to 10000</small></label>
-          <label class="field">K<span class="input"><input id="K" value="2" inputmode="numeric"></span><small>0 to 10000</small></label>
-        </div>
-        <div class="rule">Rule: a part <b>FAILS</b> when (part_id + K) mod N = 0<span id="rule-eg"></span></div>
-        <div class="actions">
-          <button class="btn primary" onclick="sendCommand('start')">&#9654; Start</button>
-          <button class="btn" onclick="sendCommand('pause')">&#10074;&#10074; Pause</button>
-          <button class="btn" onclick="sendCommand('resume')">&#8635; Resume</button>
-          <button class="btn danger" onclick="sendCommand('stop')">&#9632; Stop</button>
-        </div>
-      </div>
-
       <div class="card live">
-        <h2>Current batch</h2>
-        <div id="batch-empty" class="empty">No batch running. Set the values and press Start.</div>
-        <div id="batch-info" hidden>
-          <div class="prog-head first"><span id="bt-title"></span><b id="bt-made"></b></div>
-          <div class="bar"><i id="bt-made-bar"></i></div>
-          <div class="prog-head"><span>Inspected</span><b id="bt-insp"></b></div>
-          <div class="bar"><i id="bt-insp-bar"></i></div>
-          <div class="kpis">
-            <div class="kpi"><span>Made</span><b id="k-made"></b></div>
-            <div class="kpi"><span>Accepted</span><b id="k-acc"></b></div>
-            <div class="kpi"><span>Rejected</span><b id="k-rej"></b></div>
-            <div class="kpi" id="k-faults-box"><span>Faults</span><b id="k-faults"></b></div>
-          </div>
-          <div class="flow">
-            <div><div class="flow-label">Queue <span id="queue-count"></span></div><div id="queue" class="slots"></div></div>
-            <div class="flow-arrow" aria-hidden="true">&rarr;</div>
-            <div><div class="flow-label">At inspection (ESP32 B)</div><div id="inspecting" class="station">-</div></div>
-          </div>
-          <p id="bt-settings" class="settings-line"></p>
-        </div>
+        <div class="card-head"><h2>Last inspected parts</h2><span class="small muted">height = time from queue to verdict; filled = pass, hollow = fail</span></div>
+        <div id="strip" class="strip"></div>
+        <p id="strip-info" class="small muted" style="margin:6px 0 0">No part inspected since the gateway started.</p>
+      </div>
+      <div class="card live">
+        <h2>Last batch report</h2>
+        <div id="report"><div class="empty">No batch has finished yet.</div></div>
       </div>
     </div>
 
     <div class="card live">
-      <h2>Last batch report</h2>
-      <div id="report"><div class="empty">No batch has finished yet.</div></div>
-    </div>
-
-    <div class="card live">
-      <div class="card-head"><h2>Fault history</h2><span class="small muted">what went wrong, when, and for how long &middot; newest first, the last 20 since the gateway started</span></div>
+      <div class="card-head"><h2>Fault history</h2><span class="small muted">newest first, the last 20 since the gateway started</span></div>
       <div id="faults"><div class="empty">No fault since the gateway started.</div></div>
     </div>
   </div>
@@ -426,8 +515,8 @@
           <span>Skip runs already done <span class="muted small">(finished, same messages per run)</span></span></label>
         <p id="b-plan" class="plan"></p>
         <div class="actions">
-          <button class="btn primary" onclick="benchStart()">&#9654; Run</button>
-          <button class="btn danger" onclick="sendCommand('bench_stop')">&#9632; Stop</button>
+          <button class="btn primary" onclick="benchStart()">Run</button>
+          <button class="btn danger" onclick="sendCommand('bench_stop')">Stop</button>
         </div>
       </div>
 
@@ -467,6 +556,7 @@
     <div>
       <h2>Why we chose what we chose</h2>
       <p>Each figure is drawn by <code>justification/make_figures.py</code> from our own benchmark results and logs only.
+         The figures show Milestone 2 as it was measured, before V1.5 added encryption, sleep and the second network.
          Click a figure to show it full size; the arrow keys go to the next one.</p>
       <p id="j-date" class="note warn notes"></p>
     </div>
@@ -573,7 +663,7 @@ function benchStart() {
 let lastUpdate = 0;   // when the last status arrived (this browser's own clock)
 function connect() {
   const ws = new WebSocket("ws://" + location.host + "/ws");
-  ws.onopen = () => { $("ws").textContent = "live"; $("ws").className = "pill on"; };
+  ws.onopen = () => { $("ws").textContent = "live"; $("ws").className = "pill on"; loadHistory(); };
   ws.onclose = () => { $("ws").textContent = "lost, retrying"; $("ws").className = "pill off"; setTimeout(connect, 1000); };
   ws.onmessage = (e) => { lastUpdate = Date.now(); show(JSON.parse(e.data)); };
 }
@@ -589,55 +679,295 @@ setInterval(() => {
   document.body.classList.toggle("stale", stale);
 }, 500);
 
-const onoff = (id, value, text) => { $(id).textContent = text; $(id).className = "pill " + (value ? "on" : "off"); };
-
 function show(s) {
   const bench = s.mode === "benchmark";
   $("m-production").setAttribute("aria-pressed", !bench);
   $("m-benchmark").setAttribute("aria-pressed", bench);
   $("production").hidden = bench;
   $("benchmark").hidden = !bench;
-  $("mode-text").textContent = bench ? "Benchmarking mode" : "Production mode";
+  $("cmds").hidden = bench;
   $("gw-time").textContent = s.time ?? "?";
-  $("state").textContent = s.state;
-  $("state").className = "state " + s.state;
-  $("fault").hidden = !s.fault;
-  $("fault").textContent = s.fault && s.batch
-    ? s.fault + " - the batch continues by itself when both stations answer again (Stop ends it)" : s.fault;
-  for (const d of ["A", "B"]) onoff(d, s[d], s[d] ? "online" : "offline");
-  $("b_ip").textContent = "inspection station · Wi-Fi" + (s.b_ip ? ` · ${s.b_ip}` : "");
-  onoff("mqtt", s.mqtt, s.mqtt ? "connected" : "not connected");
-  onoff("hotspot", s.hotspot, s.hotspot ? "on (192.168.137.1)" : "OFF");
-  showBatch(s);
+  $("state").textContent = bench ? (s.bench.running ? "Measuring" : "Idle") : s.state;
+  $("band").className = "band live " + (bench ? (s.bench.running ? "Running" : "Idle") : s.state);
+  $("band-text").textContent = bandText(s, bench);
+  $("c-start").disabled = s.state !== "Idle" || (!!s.ota && (s.ota.state === "sending" || s.ota.state === "restarting"));
+  $("c-pause").disabled = s.state !== "Running";
+  $("c-resume").disabled = s.state !== "Paused";
+  $("c-stop").disabled = s.state === "Idle";
+  if (!bench) { showLine(s); showFacts(s); showOta(s); showStrip(s.verdicts); }
+  addSample(s);
   showReport(s.report);
   showFaults(s.faults);
   showBench(s.bench);
   showLog(s.log);
 }
 
-function showBatch(s) {
+function bandText(s, bench) {
+  if (bench) return s.bench.running ? "Benchmark running. Production starts again in Production mode." : "Benchmarking mode. Choose the runs below.";
+  if (s.fault) return s.fault + (s.batch ? ". The batch is kept and continues by itself after the repair; Stop ends it." : "");
   const b = s.batch;
-  $("batch-empty").hidden = !!b;
-  $("batch-info").hidden = !b;
-  if (!b) return;
-  const inspected = b.accepted + b.rejected;
-  $("bt-title").textContent = `Batch ${b.no} · parts ${b.first} to ${b.last}`;
-  $("bt-made").textContent = `${b.produced} of ${b.target} made`;
-  $("bt-made-bar").style.width = pct(b.produced, b.target) + "%";
-  $("bt-insp").textContent = `${inspected} of ${b.target}`;
-  $("bt-insp-bar").style.width = pct(inspected, b.target) + "%";
-  $("k-made").textContent = b.produced;
-  $("k-acc").textContent = b.accepted;
-  $("k-rej").textContent = b.rejected;
-  $("k-faults").textContent = b.faults;
-  $("k-faults-box").className = "kpi" + (b.faults ? " warn" : "");
-  const q = s.queue, empty = Math.max(0, Math.min(b.capacity, 24) - q.length);   // draw at most 24 places
-  $("queue").innerHTML = q.map(id => `<span class="slot full">${esc(id)}</span>`).join("") + '<span class="slot"></span>'.repeat(empty);
-  $("queue-count").textContent = `(${q.length} of ${b.capacity})`;
-  $("inspecting").textContent = s.inspecting ?? "-";
-  $("inspecting").className = "station" + (s.inspecting != null ? " busy" : "");
-  $("bt-settings").textContent = `cycle ${b.cycle_ms} ms · inspection ${b.inspect_ms} ms · N = ${b.N} · K = ${b.K}`;
+  if (b) return `Batch ${b.no}: ${b.accepted + b.rejected} of ${b.target} parts inspected, ${b.accepted} accepted, ${b.rejected} rejected`
+    + ` (cycle ${b.cycle_ms} ms, inspection ${b.inspect_ms} ms, N = ${b.N}, K = ${b.K})`;
+  const o = s.ota;
+  if (o && o.state === "sending") return `Sending program ${o.version} to ESP32 B.`;
+  if (o && o.state === "restarting") return `ESP32 B restarts into program ${o.version}.`;
+  const why = ["A", "B"].map(d => s.why[d]).filter(Boolean);
+  return why.length ? "Not ready. " + why.join(". ") + "." : "Ready. Set the batch values and press Start.";
 }
+
+// ------------------------------------------------------------------ the live drawing
+const SVG = "http://www.w3.org/2000/svg", SLOT_W = 40, SLOTS = 8, RIGHT = 634, PART_Y = 184;
+const text = (id, v) => { if ($(id).textContent !== String(v)) $(id).textContent = v; };
+const cls = (id, name, on) => $(id).classList.toggle(name, !!on);
+const parts = new Map();      // part id -> its <g> in the drawing
+let slotCount = -1, lastVerdict = null, lastInspecting = null;
+
+function stationText(s, d) {
+  const p = s.power[d];
+  if (p === "sensor") return "ASLEEP, sensor failed";
+  if (!s[d]) return "OFFLINE";
+  if (p === "idle") return "idle mode";
+  if (s.state === "Fault") return "waits";
+  return d === "A" ? (s.state === "Running" && s.batch.produced < s.batch.target ? (s.queue.length >= s.batch.capacity ? "waits, queue full" : "making parts") : "ready")
+                   : s.inspecting != null && s.state === "Running" ? "inspecting" : "ready";
+}
+
+function placePart(id, x, y, where = "") {   // create it at A, or move it; CSS animates the way
+  let g = parts.get(id);
+  if (!g) {
+    g = document.createElementNS(SVG, "g");
+    g.innerHTML = `<rect x="-17" y="-13" width="34" height="26"/><text y="4.5">${esc(String(id).slice(-4))}</text>`;
+    g.style.transform = "translate(150px, 163px)";
+    $("parts").append(g);
+    parts.set(id, g);
+    if (lastVerdict !== null) g.getBoundingClientRect();   // start from A (not when the page has just been opened)
+  }
+  g.setAttribute("class", "part " + where);
+  g.style.transform = `translate(${x}px, ${y}px)`;
+}
+function dropPart(id, delay) {
+  const g = parts.get(id);
+  parts.delete(id);
+  if (g) setTimeout(() => { g.style.opacity = 0; setTimeout(() => g.remove(), 420); }, delay);
+}
+
+function showLine(s) {
+  const b = s.batch, running = s.state === "Running";
+  for (const d of ["A", "B"]) {
+    text("st-" + d, stationText(s, d));
+    cls("u-" + d, "down", !s[d] || s.power[d] === "sensor");
+    cls("u-" + d, "quiet", s.power[d] === "idle");
+  }
+  const making = running && b.produced < b.target, full = b && s.queue.length >= b.capacity;
+  cls("line", "working", making && !full);
+  $("line").style.setProperty("--cycle", Math.max(.35, (b ? b.cycle_ms : 1000) / 1000) + "s");
+  cls("belt1", "moving", making && !full);
+  cls("belt2", "moving", running && s.queue.length);
+
+  const n = b ? Math.min(b.capacity, SLOTS) : 0;
+  if (n !== slotCount) {
+    slotCount = n;
+    $("slots").innerHTML = Array.from({ length: n }, (_, i) => `<rect class="slot" x="${RIGHT - (i + 1) * SLOT_W + 1}" y="168" width="${SLOT_W - 3}" height="31"/>`).join("");
+  }
+  text("q-count", b ? `${s.queue.length} of ${b.capacity}` : "");
+  text("st-queue", !b ? "no batch" : [full && "FULL", s.queue.length > SLOTS && `${s.queue.length - SLOTS} more not drawn`].filter(Boolean).join(", "));
+  cls("u-queue", "full", full);
+  text("n-pass", b ? b.accepted : s.report ? s.report.accepted : 0);
+  text("n-fail", b ? b.rejected : s.report ? s.report.rejected : 0);
+
+  // the parts themselves: in the queue (the next one is nearest to B), at B, or on their way to a bin
+  const here = new Set();
+  s.queue.slice(0, SLOTS).forEach((id, i) => { here.add(id); placePart(id, RIGHT - i * SLOT_W - SLOT_W / 2, PART_Y); });
+  if (s.inspecting != null) { here.add(s.inspecting); placePart(s.inspecting, 760, 163); }
+  const newest = s.verdicts.length ? s.verdicts[s.verdicts.length - 1].id : 0;
+  if (lastVerdict !== null)
+    for (const v of s.verdicts.filter(v => v.id > lastVerdict && parts.has(v.id))) {
+      placePart(v.id, 903, v.verdict === "PASS" ? 100 : 208, v.verdict === "PASS" ? "" : "bad");
+      dropPart(v.id, 700);
+    }
+  lastVerdict = newest;
+  for (const id of [...parts.keys()]) if (!here.has(id)) dropPart(id, 0);
+
+  const busy = running && s.inspecting != null;
+  cls("lamp", "on", busy);
+  if (s.inspecting !== lastInspecting || !busy) {          // the bar under B fills during the inspection time
+    const scan = $("scan");
+    scan.style.transition = "none";
+    scan.style.transform = "scaleX(0)";
+    if (busy) {
+      scan.getBoundingClientRect();
+      scan.style.transition = `transform ${b.inspect_ms}ms linear`;
+      scan.style.transform = "scaleX(1)";
+    }
+    lastInspecting = busy ? s.inspecting : null;
+  }
+
+  const relay = s.link.via === "relay";
+  cls("w-usb", "broken", !s.A && s.power.A !== "sensor");
+  cls("w-home", "off", relay);
+  cls("w-home", "broken", !relay && !s.B && s.power.B !== "sensor");
+  cls("w-relay", "off", !relay);
+  cls("w-relay", "broken", relay && !s.B && s.power.B !== "sensor");
+  $("w-relay").style.display = $("relay-box").style.display = s.link.relay === null ? "none" : "";
+  text("t-home", s.hotspot ? "hotspot, TLS" : "hotspot is OFF");
+  text("t-relay", s.link.relay === null ? "" : relay ? "in use" : s.link.relay ? "standing by" : "not reachable");
+  cls("u-link", "down", !s.mqtt);
+  text("st-link", !s.mqtt ? "NO BROKER" : s.security.refused ? `${s.security.refused} refused` : "sealed, AES-256");
+}
+
+// ------------------------------------------------------------------ faceplates
+function openPanel(name) {
+  for (const p of document.querySelectorAll("[data-panel]")) p.hidden = p.dataset.panel !== name;
+  for (const b of document.querySelectorAll(".fp-tabs button")) b.setAttribute("aria-selected", b.dataset.fp === name);
+  for (const u of document.querySelectorAll(".unit")) u.classList.toggle("sel", u.dataset.fp === name);
+}
+for (const el of document.querySelectorAll("[data-fp]")) {
+  el.addEventListener("click", () => openPanel(el.dataset.fp));
+  if (el.classList.contains("unit")) el.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openPanel(el.dataset.fp); }
+  });
+}
+openPanel("batch");
+
+const reason = (why) => { const t = why.replace(/^ESP32 [AB] [^:]*: /, ""); return t[0].toUpperCase() + t.slice(1); };
+const facts = (id, rows) => {
+  const html = rows.filter(Boolean).map(([k, v, c]) => `<dt>${k}</dt><dd${c ? ` class="${c}"` : ""}>${esc(v ?? "-")}</dd>`).join("");
+  if ($(id).dataset.html !== html) { $(id).innerHTML = html; $(id).dataset.html = html; }
+};
+const POWER = { active: "awake", idle: "idle mode, saving power", sensor: "asleep until the sensor is good" };
+const signalWord = (v) => (v >= -60 ? "strong" : v >= -72 ? "good" : v >= -82 ? "weak" : "very weak");
+
+function showFacts(s) {
+  const relay = s.link.via === "relay", b = s.b;
+  facts("f-A", [["Now", stationText(s, "A"), s.why.A && "bad"], s.why.A && ["Reason", reason(s.why.A), "bad"],
+    ["Power", s.A || s.power.A === "sensor" ? POWER[s.power.A] : "unknown"], ["Heartbeat", s.power.A === "active" ? "every 1 s" : "every 4 s"],
+    ["Connection", "USB cable"], ["Program update", "by USB cable only"]]);
+  facts("f-B", [["Now", stationText(s, "B"), s.why.B && "bad"], s.why.B && ["Reason", reason(s.why.B), "bad"],
+    ["Power", s.B || s.power.B === "sensor" ? POWER[s.power.B] : "unknown"], ["Program", b.fw],
+    ["Network", relay ? "second hotspot, over the relay" : "laptop hotspot"], ["Address", s.b_ip],
+    ["Wi-Fi signal", s.B && s.rssi != null ? `${s.rssi} dBm, ${signalWord(s.rssi)}` : "-"],
+    b.woke && b.woke !== "none" && ["Last deep sleep", b.woke === "sensor" ? "sensor failure" : `no network: ${b.naps} nap${b.naps > 1 ? "s" : ""}, ${b.slept} s`]]);
+  facts("f-link", [["Broker on this laptop", s.mqtt ? "running" : "NOT RUNNING", !s.mqtt && "bad"],
+    ["Laptop hotspot", s.hotspot ? "on, 192.168.137.1" : "off", !s.hotspot && !relay && "warn"],
+    ["Relay broker", s.link.relay === null ? "not set up" : s.link.relay ? "connected" : "not reachable", s.link.relay === false && "warn"],
+    ["ESP32 B is on", relay ? "another network (relay)" : "the laptop hotspot"], ["Connection", "MQTT in TLS"], ["Message seal", "AES-256-GCM"],
+    ["Messages checked", s.security.opened], ["Refused", s.security.refused, s.security.refused && "warn"]]);
+}
+
+let firmwareKey = null;
+function showOta(s) {
+  const key = JSON.stringify(s.firmware), o = s.ota, busy = !!o && (o.state === "sending" || o.state === "restarting");
+  if (key !== firmwareKey) {                       // rebuild the list only when a file changed: the choice stays
+    firmwareKey = key;
+    $("ota-file").innerHTML = s.firmware.map(f => `<option value="${esc(f.file)}">${esc(f.version)}, ${esc(f.file)}</option>`).join("")
+      || '<option value="">no program in the firmware folder</option>';
+  }
+  $("ota-file").disabled = !s.firmware.length;
+  $("ota-go").disabled = !s.firmware.length || busy || s.state !== "Idle" || !s.B;
+  $("ota-pick").hidden = busy;
+  $("ota-run").hidden = !busy;
+  if (busy) {
+    const p = Math.floor(pct(o.sent, o.size));
+    text("ota-text", o.state === "sending" ? `Sending ${o.version}` : `Restarting into ${o.version}`);
+    text("ota-pct", o.state === "sending" ? `${p} %` : "checked");
+    $("ota-bar").style.width = p + "%";
+  }
+  $("ota-end").hidden = !o || busy;
+  if (o && !busy) { text("ota-end", (o.state === "done" ? "Update done: " : "Update failed: ") + o.message); $("ota-end").className = "note" + (o.state === "done" ? "" : " bad"); }
+}
+$("ota-go").onclick = () => sendCommand("ota", { file: $("ota-file").value });
+
+// ------------------------------------------------------------------ trends (the last 10 minutes come from the gateway)
+let samples = [], range = 120, hoverT = null;
+async function loadHistory() {
+  try { samples = await (await fetch("/history", { cache: "no-store" })).json(); drawTrends(); } catch (e) {}
+}
+function addSample(s) {
+  if (samples.length && s.t <= samples[samples.length - 1].t) return;
+  const b = s.batch;
+  samples.push({ t: s.t, queue: s.queue.length, cap: b ? b.capacity : null, state: s.state, made: b ? b.produced : null,
+                 inspected: b ? b.accepted + b.rejected : null, rssi: s.B ? s.rssi : null });
+  while (samples.length > 600) samples.shift();
+  if (s.mode !== "benchmark") drawTrends();
+}
+const CHARTS = {
+  "ch-queue": { title: "Parts in the queue", unit: "", lines: [["queue", "in the queue", "var(--accent)"], ["cap", "capacity", "var(--line-2)", "5 4"]], min: 0, step: true },
+  "ch-parts": { title: "Progress of the batch", unit: "", lines: [["made", "made", "var(--text)", "2 3"], ["inspected", "inspected", "var(--accent)"]], min: 0 },
+  "ch-rssi": { title: "Wi-Fi signal of ESP32 B", unit: " dBm", lines: [["rssi", "signal", "var(--accent)"]], min: -100, max: -20 },
+};
+function drawTrends() {
+  if (!samples.length || $("production").hidden) return;
+  const t1 = samples[samples.length - 1].t, t0 = t1 - range, view = samples.filter(p => p.t >= t0);
+  for (const [id, c] of Object.entries(CHARTS)) {
+    const el = $(id), W = el.clientWidth || 380, H = 132, L = 34, R = 6, T = 8, B = 20;
+    const top = c.max ?? Math.max(4, niceMax(Math.max(1, ...view.flatMap(p => c.lines.map(l => p[l[0]] ?? 0)))));
+    const x = (t) => L + (W - L - R) * (t - t0) / range, y = (v) => T + (H - T - B) * (1 - (v - c.min) / (top - c.min));
+    let g = [0, .5, 1].map(f => { const v = c.min + f * (top - c.min); return `<line class="gridline" x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${v}</text>`; }).join("");
+    for (let i = 0; i < view.length; i++) if (view[i].state === "Fault") {     // one band per stretch of Fault
+      let j = i; while (j + 1 < view.length && view[j + 1].state === "Fault") j++;
+      g += `<rect class="faultband" x="${x(view[i].t)}" y="${T}" width="${Math.max(2, x(view[j].t) - x(view[i].t))}" height="${H - T - B}"/>`;
+      i = j;
+    }
+    for (const [k, , color, dash] of c.lines) {
+      let d = "", prev = null;
+      for (const p of view) {
+        if (p[k] == null || (prev && p.t - prev.t > 5)) prev = null;       // a gap in the data stays a gap
+        if (p[k] == null) continue;
+        d += prev ? (c.step ? `H${x(p.t).toFixed(1)}V${y(p[k]).toFixed(1)}` : `L${x(p.t).toFixed(1)} ${y(p[k]).toFixed(1)}`) : `M${x(p.t).toFixed(1)} ${y(p[k]).toFixed(1)}`;
+        prev = p;
+      }
+      g += `<path d="${d}" fill="none" stroke="${color}" stroke-width="2"${dash ? ` stroke-dasharray="${dash}"` : ""}/>`;
+    }
+    g += `<text x="${L}" y="${H - 5}">${range / 60} min ago</text><text x="${W - R}" y="${H - 5}" text-anchor="end">now</text>`;
+    const at = hoverT == null ? null : view.reduce((a, p) => (!a || Math.abs(p.t - hoverT) < Math.abs(a.t - hoverT) ? p : a), null);
+    if (at) g += `<line class="cross" x1="${x(at.t)}" x2="${x(at.t)}" y1="${T}" y2="${H - B}"/>`;
+    if (!el.firstChild) {
+      const legend = c.lines.length > 1 ? c.lines.map(l => `<span><i style="border-color:${l[2]}${l[3] ? ";border-top-style:dashed" : ""}"></i>${l[1]}</span>`).join("") : "";
+      el.innerHTML = `<h3>${c.title}${legend}</h3><svg role="img" aria-label="${c.title}, last minutes"></svg><div class="tip" hidden></div>`;
+    }
+    const svg = el.querySelector("svg"), tip = el.querySelector(".tip");
+    svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+    svg.innerHTML = g;
+    tip.hidden = !at;
+    if (at) {
+      tip.innerHTML = `${new Date(at.t * 1000).toLocaleTimeString("en-GB")} · ${esc(at.state)}<br>` + c.lines.map(l => `${l[1]}: ${at[l[0]] ?? "-"}${at[l[0]] == null ? "" : c.unit}`).join("<br>");
+      tip.style.left = Math.min(W - tip.offsetWidth, Math.max(0, x(at.t) + 10 + (x(at.t) > W * .6 ? -tip.offsetWidth - 20 : 0))) + "px";
+      tip.style.top = "30px";
+    }
+  }
+}
+for (const id of Object.keys(CHARTS)) {
+  $(id).addEventListener("pointermove", (e) => {
+    const box = $(id).getBoundingClientRect();
+    if (!samples.length) return;
+    hoverT = samples[samples.length - 1].t - range + range * Math.min(1, Math.max(0, (e.clientX - box.left - 34) / (box.width - 40)));
+    drawTrends();
+  });
+  $(id).addEventListener("pointerleave", () => { hoverT = null; drawTrends(); });
+}
+for (const b of document.querySelectorAll("[data-range]")) b.onclick = () => {
+  range = Number(b.dataset.range);
+  for (const o of document.querySelectorAll("[data-range]")) o.setAttribute("aria-pressed", o === b);
+  drawTrends();
+};
+addEventListener("resize", drawTrends);
+
+// ------------------------------------------------------------------ the strip of inspected parts
+let stripKey = "";
+function showStrip(list) {
+  const key = list.length ? list[list.length - 1].id + "/" + list.length : "";
+  if (key === stripKey) return;
+  stripKey = key;
+  const max = Math.max(1, ...list.map(v => v.ms));
+  $("strip").innerHTML = list.map(v => `<button class="${v.verdict === "PASS" ? "" : "fail"}" style="height:${Math.max(6, 100 * v.ms / max)}%" data-info="Part ${v.id}: ${v.verdict}, ${(v.ms / 1000).toFixed(2)} s from the queue to the verdict" aria-label="Part ${v.id} ${v.verdict}"></button>`).join("");
+  stripInfo();
+}
+function stripInfo(e) {
+  const b = e && e.target.closest("[data-info]"), n = $("strip").children.length, fails = $("strip").querySelectorAll(".fail").length;
+  text("strip-info", b ? b.dataset.info : n ? `${n} parts: ${n - fails} passed, ${fails} failed. Point at a bar for its part.` : "No part inspected since the gateway started.");
+}
+for (const ev of ["mouseover", "focusin"]) $("strip").addEventListener(ev, stripInfo);
+$("strip").addEventListener("mouseleave", () => stripInfo());
 
 let lastReport = "";
 function showReport(r) {

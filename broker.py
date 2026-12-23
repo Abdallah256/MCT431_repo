@@ -1,13 +1,16 @@
 """
-MCT431 Milestone 2 - MQTT BROKER (runs on the gateway laptop, next to gateway.py)
+MCT431 V1.5 - MQTT BROKER (runs on the gateway laptop, next to gateway.py)
 
-    python broker.py                      start the broker on port 1883
+    python broker.py                      start the broker: port 8883 with TLS for the network,
+                                          port 1883 without TLS for programs on this laptop only
     python broker.py --add-user NAME PW   add or change a user in mqtt_users.json
 
 An MQTT broker is the "post office" of MQTT: clients never talk to each other directly, they publish
 messages to topics on the broker and the broker forwards them to every client subscribed to that topic.
-This one is amqtt (pure Python, installed with pip), configured with two protections:
+This one is amqtt (pure Python, installed with pip), configured with three protections:
 
+  0. TLS on port 8883 (MQTTS): everything on the Wi-Fi is encrypted, and the certificate in keys/ proves to ESP32 B
+     that this is our broker (make_keys.py). The unencrypted port 1883 only listens on 127.0.0.1, this laptop itself.
   1. Login: every client must give a user name and password that is in mqtt_users.json (stored as a
      salted SHA-256 hash, never in plain text). Anonymous clients and wrong passwords are refused at
      CONNECT and the refusal is logged.
@@ -35,18 +38,20 @@ from amqtt.plugins.topic_checking import TopicAccessControlListPlugin
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 USERS_FILE = os.path.join(HERE, "mqtt_users.json")
-PORT = 1883
+OFFSET = int(os.environ.get("MCT431_PORT_OFFSET", 0))   # the automatic tests move every port, to run beside the real system
+PORT, TLS_PORT = 1883 + OFFSET, 8883 + OFFSET
+KEYS = os.path.join(HERE, "keys")
 
 # Who may publish / subscribe where ("+" = one topic level, "#" = everything below)
 PUBLISH_ACL = {
-    "gateway": ["mct431/b/cmd", "mct431/bench/req", "mct431/status", "mct431/operator/reply"],
+    "gateway": ["mct431/b/cmd", "mct431/b/ota", "mct431/bench/req", "mct431/status", "mct431/operator/reply"],
     "espb": ["mct431/b/evt", "mct431/b/hb", "mct431/b/state", "mct431/bench/resp"],
     "operator": ["mct431/operator/cmd"],
     "viewer": [],
 }
 SUBSCRIBE_ACL = {
     "gateway": ["mct431/b/#", "mct431/bench/resp", "mct431/operator/cmd"],
-    "espb": ["mct431/b/cmd", "mct431/bench/req"],
+    "espb": ["mct431/b/cmd", "mct431/b/ota", "mct431/bench/req"],
     "operator": ["mct431/status", "mct431/operator/reply"],
     "viewer": ["mct431/status"],
 }
@@ -124,23 +129,40 @@ async def _send_retained_to_own_subscriptions(self, subscription, session):
 Broker._publish_retained_messages_for_subscription = _send_retained_to_own_subscriptions
 
 
-# Fix for a second amqtt bug (found on the real boards): when a client loses its connection and connects again
-# before the broker noticed (ESP32 B reset and back in 2 s), the broker later times out the OLD connection and
-# publishes its last will, so a station that is online is announced "offline". A connection that was replaced
-# by a newer one of the same client must not publish its last will any more.
-_end_connection = Broker._handle_disconnect
+# Fix for a second amqtt bug (found on the real boards and in our tests). A client name may be connected only once: when
+# it logs in again, the broker must close the older connection (MQTT rule 3.1.4-2). amqtt left it open, and later
+# published its last will, so a station that was back online was announced "offline". And it gave the name away before
+# it checked the password: one login as "espb" with a wrong password, and the real ESP32 B got no command any more.
+# Now the password comes first. Then the older connection is closed, without its last will.
+# shortcut: only for clients with a clean session, as all of ours are; others still take amqtt's own path.
+_check_login = Broker._authenticate
+_forget_session = Broker._delete_session
+_closing = set()                             # asyncio only keeps a running task alive while somebody refers to it
 
 
-async def _no_last_will_if_replaced(self, client_session, handler, disconnect_waiter):
-    current = self._sessions.get(client_session.client_id)
-    if current is not None and current[0] is not client_session:
-        client_session.will_flag = False
-        print(f"{stamp()}  old connection of '{client_session.client_id}' closed (it has a newer one): no last will",
-              flush=True)
-    await _end_connection(self, client_session, handler, disconnect_waiter)
+async def _keep_until_password_checked(self, client_id):
+    pass
 
 
-Broker._handle_disconnect = _no_last_will_if_replaced
+async def _check_login_then_replace(self, session, listener):
+    if not await _check_login(self, session, listener):
+        session.client_id = "refused"        # the name still belongs to the client that is logged in
+        return False
+    old, handler = self._sessions.get(session.client_id, (None, None))
+    if old is not None and old is not session:
+        await _forget_session(self, session.client_id)
+        if old.transitions.is_connected():
+            old.will_flag = False
+            print(f"{stamp()}  old connection of '{session.client_id}' closed (it has a newer one): no last will", flush=True)
+            # in the background: closing a connection whose other end is gone can take half a minute
+            task = asyncio.create_task(handler.stop())
+            _closing.add(task)
+            task.add_done_callback(_closing.discard)
+    return True
+
+
+Broker._delete_session = _keep_until_password_checked
+Broker._authenticate = _check_login_then_replace
 
 
 # Fix for a third amqtt bug (found in a Wireshark capture of our benchmark): amqtt forwards a message with the QoS of
@@ -193,8 +215,12 @@ Broker.stream_connected = _stream_connected_no_delay
 
 
 CONFIG = {
-    # the automated test sets MCT431_MQTT_BIND=127.0.0.1, so a real ESP32 B on the hotspot cannot join its broker
-    "listeners": {"default": {"type": "tcp", "bind": f"{os.environ.get('MCT431_MQTT_BIND', '0.0.0.0')}:{PORT}"}},
+    "listeners": {
+        "default": {"type": "tcp", "bind": f"127.0.0.1:{PORT}"},
+        # the automated test sets MCT431_MQTT_BIND=127.0.0.1, so a real ESP32 B on the hotspot cannot join its broker
+        "network": {"bind": f"{os.environ.get('MCT431_MQTT_BIND', '0.0.0.0')}:{TLS_PORT}", "ssl": True,
+                    "certfile": os.path.join(KEYS, "server.crt"), "keyfile": os.path.join(KEYS, "server.key")},
+    },
     "plugins": {
         "__main__.UsersFileAuth": {},
         "__main__.LoggedTopicACL": {"publish_acl": PUBLISH_ACL, "acl": SUBSCRIBE_ACL},
@@ -204,9 +230,11 @@ CONFIG = {
 
 async def main():
     load_users()
+    if not os.path.exists(os.path.join(KEYS, "server.key")):
+        sys.exit("no certificate in keys/: run make_keys.py first")
     broker = Broker(CONFIG)
     await broker.start()
-    print(f"{stamp()}  MQTT broker ready on port {PORT} (logins from {USERS_FILE})", flush=True)
+    print(f"{stamp()}  MQTT broker ready: port {TLS_PORT} with TLS, port {PORT} for this laptop only (logins from {USERS_FILE})", flush=True)
     while True:
         await asyncio.sleep(3600)
 

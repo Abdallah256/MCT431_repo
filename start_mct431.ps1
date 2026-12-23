@@ -1,4 +1,4 @@
-# MCT431 Milestone 2 - starts (or stops) the whole system. You do not run this file yourself:
+# MCT431 V1.5 - starts (or stops) the whole system. You do not run this file yourself:
 # double-click start_simulator.bat, start_boards.bat or stop_mct431.bat, which call it.
 #
 #   -Mode simulator  broker + simulator (plays ESP32 A and B) + gateway, then the operator page
@@ -15,7 +15,7 @@ param(
 $Here = $PSScriptRoot
 $Py = Join-Path $Here ".venv\Scripts\python.exe"
 $HotspotIp = "192.168.137.1"
-$OurPorts = 1883, 5020, 6000, 7000, 8080          # broker, simulator (Modbus, TCP bench, station A), gateway page
+$OurPorts = 1883, 5020, 6000, 7000, 8080, 8883    # broker (inside this laptop), simulator (Modbus, TCP bench, station A), gateway page, broker (TLS)
 $EspPattern = "CP210|CH34|CH91|USB-SERIAL|USB Serial|UART|JTAG|ESP32"   # USB-to-serial chips on ESP32 boards
 $Host.UI.RawUI.WindowTitle = "MCT431 start ($Mode)"
 
@@ -156,6 +156,13 @@ if (-not (Test-Path $Py)) {
     if (-not (Test-Path $Py)) { Say "Could not create .venv: is Python installed (the 'py' command)?" Red; exit 1 }
 }
 
+if (-not (Test-Path (Join-Path $Here "keys\link.json")) -or -not (Test-Path (Join-Path $Here "keys\server.crt"))) {
+    Say "making this laptop's encryption keys (first start) ..."
+    & $Py (Join-Path $Here "make_keys.py")
+    if ($LASTEXITCODE -ne 0) { Say "The keys could not be made. Read the error above." Red; exit 1 }
+    Say "New keys: ESP32 B needs its program again (firmware.py upload B COMx), or it cannot connect." Yellow
+}
+
 Stop-Old
 
 if ($Mode -eq "boards") {
@@ -171,10 +178,10 @@ if ($Mode -eq "boards") {
         if (Test-Hotspot) { Say "hotspot is ON ($HotspotIp)" Green }
     }
     if (-not $Port) { $Port = Find-EspPort }
-    Start-Program "1 broker" "broker.py" 1883 25
+    Start-Program "1 broker" "broker.py" 8883 25
     Start-Program "2 gateway" "gateway.py $Port" 8080 30
 } else {
-    Start-Program "1 broker" "broker.py" 1883 25
+    Start-Program "1 broker" "broker.py" 8883 25
     Start-Program "2 simulator" "simulator.py" 7000 20
     Start-Program "3 gateway" "gateway.py socket://127.0.0.1:7000" 8080 30
 }

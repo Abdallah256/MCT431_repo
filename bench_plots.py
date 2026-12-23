@@ -2,7 +2,7 @@
 MCT431 Milestone 2 - BENCHMARK PLOTS AND TABLES
 
     .venv\\Scripts\\pip install matplotlib        (once)
-    .venv\\Scripts\\python bench_plots.py         (reads bench_results/summary.csv)
+    .venv\\Scripts\\python bench_plots.py         (reads bench_results_v15/summary.csv)
     .venv\\Scripts\\python bench_plots.py bench_results_sim               (the simulator's results)
     .venv\\Scripts\\python bench_plots.py --messages 500                  (choose the message count)
 
@@ -12,7 +12,7 @@ Which runs are used (the left-out ones are counted in tables.md):
     * for each condition (protocol, payload, rate, repetition, test type) only the LATEST run: running a
       condition again replaces its earlier result instead of being averaged with it.
 
-Writes into bench_results/:
+Writes into bench_results_v15/:
     rtt_by_protocol.png   median RTT (dot) and 95th percentile (whisker) per protocol, payload and rate
     goodput.png           goodput (correct unique payload bytes per second) per protocol and payload
     recovery.png          recovery time after the controlled disconnect, per protocol, payload and rate
@@ -38,7 +38,7 @@ TICKS = [0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000]
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ap = argparse.ArgumentParser(description="Tables and plots from a benchmark summary.csv")
-ap.add_argument("folder", nargs="?", default="bench_results", help="results folder (default bench_results)")
+ap.add_argument("folder", nargs="?", default="bench_results_v15", help="results folder (default bench_results_v15)")
 ap.add_argument("--messages", type=int, help="use only runs with this many messages (default: the largest found)")
 args = ap.parse_args()
 OUT = os.path.join(HERE, args.folder)

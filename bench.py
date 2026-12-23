@@ -18,8 +18,8 @@ and the harness measures the round trip and tallies the errors.
 
 One run = N requests (500) of one payload size (16/64/128 bytes), sent on a fixed schedule at the
 requested rate (10 or 50 per second). Times come from time.perf_counter(): one monotonic clock on one
-device (the gateway). Results: one raw CSV per run in bench_results/raw/ and one line per run in
-bench_results/summary.csv.
+device (the gateway). Results: one raw CSV per run in bench_results_v15/raw/ and one line per run in
+bench_results_v15/summary.csv.
 
 Controlled faults (run separately): omit (every 25th record is not sent), duplicate (every 25th is
 sent twice), corrupt (every 25th has a payload byte flipped AFTER its CRC was computed), disconnect
@@ -46,7 +46,7 @@ REPETITIONS = 3
 DEADLINE = 1.0              # a response later than this (s) is LATE, not a success
 INTERRUPT_S = 3.0           # length of the controlled interruption
 FAULT_EVERY = 25            # omit / duplicate / corrupt every 25th record (20 per run of 500)
-OUT_DIR = "bench_results"
+OUT_DIR = "bench_results_v15"
 # messages_planned = the "Messages per run" asked for; completed = yes (ran to the end) / no (stopped by the
 # operator halfway) / unknown (a row written by an older version). Only completed runs count as done.
 SUMMARY_FIELDS = ["time", "test_id", "protocol", "payload_bytes", "rate_requested", "rate_achieved", "repetition",

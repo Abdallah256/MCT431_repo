@@ -75,7 +75,7 @@ assert len(summary) == 180 and {r["messages_planned"] for r in summary} == {str(
 normal = [r for r in summary if r["fault"] == "none"]
 faults = [r for r in summary if r["fault"] != "none"]
 
-answers, stat = {}, {}   # per protocol over its 18 normal runs, the same statistics as report section 7.2
+answers, stat = {}, {}   # per protocol over its 18 normal runs, the same statistics as report Table 10
 for p in PROTOCOLS:
     rs = [r for r in normal if r["protocol"] == p]
     answers[p] = [sum(int(r[k]) for r in rs) for k in ("sent", "valid_responses", "late")]
@@ -143,7 +143,7 @@ fig, ax = plt.subplots(figsize=(10, 4.8))
 fig.subplots_adjust(top=0.76, left=0.17)
 title(fig, "How steady is each link? In a typical run, half the answers beat the dot and 95 % beat the diamond",
       f"Median over the {stat['serial']['runs']} normal runs per protocol (3 sizes × 2 rates × 3 repetitions, "
-      "500 messages each), as in report section 7.2.\nUSB serial is a cable; the other five share the laptop's "
+      "500 messages each), as in report Table 10.\nUSB serial is a cable; the other five share the laptop's "
       "Wi-Fi hotspot.")
 for i, p in enumerate(reversed(PROTOCOLS)):
     md, hi = stat[p]["median"], stat[p]["p95"]

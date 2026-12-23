@@ -1,5 +1,5 @@
 """
-MCT431 Milestone 2 - OPERATOR OVER MQTT (command-line client; the web page keeps working too)
+MCT431 V1.5 - OPERATOR OVER MQTT (command-line client; the web page keeps working too)
 
     python operator_mqtt.py status                    show the live status the gateway publishes
                                                       (--seconds N: stop after N s instead of Ctrl+C)
@@ -62,7 +62,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("action")
     ap.add_argument("params", nargs="*", help="name=value pairs")
-    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--host", default="127.0.0.1", help="the gateway laptop; from another PC the connection uses TLS")
+    ap.add_argument("--ca", default=os.path.join(HERE, "keys", "ca.crt"), help="certificate copied from the gateway laptop")
     ap.add_argument("--broker-user", default="operator")
     ap.add_argument("--broker-pass", default="operator-pass")
     ap.add_argument("--user", default="operator")
@@ -127,7 +128,10 @@ def main():
     c = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=f"operator-{secrets.token_hex(3)}")
     c.username_pw_set(a.broker_user, a.broker_pass)
     c.on_connect, c.on_message = on_connect, on_message
-    c.connect(a.host, 1883)
+    local = a.host in ("127.0.0.1", "localhost")
+    if not local:
+        c.tls_set(ca_certs=a.ca)
+    c.connect(a.host, (1883 if local else 8883) + int(os.environ.get("MCT431_PORT_OFFSET", 0)))
     c.loop_start()
     if not connected.wait(5) or result["rc"].is_failure:
         sys.exit(1)

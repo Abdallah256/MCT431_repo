@@ -1,11 +1,12 @@
 """
-MCT431 Milestone 2 - GATEWAY (runs on the gateway PC)
+MCT431 V1.5 - GATEWAY (runs on the gateway PC)
 
-  ESP32 A (production) --USB serial: SLIP + ATR frames--> GATEWAY <--MQTT QoS 1 (broker.py)--> ESP32 B (inspection)
+  ESP32 A (production) --USB serial: SLIP + ATR frames--> GATEWAY <--MQTT over TLS, sealed messages--> ESP32 B (inspection)
                                                              ^
                           operator: HTTP commands + WebSocket status (port 8080), and MQTT commands + status
 
-Usage:  python broker.py                             (first, in its own window)
+Usage:  python make_keys.py                          (once: the keys and the certificate)
+        python broker.py                             (first, in its own window)
         python gateway.py COM11                      (ESP32 A is plugged into COM11)
         python gateway.py socket://localhost:7000    (use simulator.py instead of the boards)
 Then open http://localhost:8080  (or http://<gateway-ip>:8080 from the operator PC).
@@ -13,6 +14,13 @@ Then open http://localhost:8080  (or http://<gateway-ip>:8080 from the operator 
 Two modes, chosen on the operator page (or by an MQTT command) while the line is Idle:
   * Production mode   batches of parts: A makes them, the gateway queues them, B inspects them.
   * Benchmarking mode the harness in bench.py sends test records over one protocol and measures them.
+
+New in V1.5:
+  * Every production message to and from ESP32 B is encrypted end to end (secure.py), inside a TLS connection.
+  * Two networks: ESP32 B is reached through our own broker ("home") or, when it sits on another network, through a
+    relay broker on the internet ("relay", see keys/networks.json). The same batch continues over either one.
+  * The stations sleep: idle mode without work, deep sleep after a sensor failure or a lost network.
+  * Wireless update: the .bin files in firmware/ can be sent to ESP32 B from the operator page.
 """
 import asyncio
 import hashlib
@@ -33,20 +41,27 @@ from aiohttp import web          # web server: operator page, HTTP commands, Web
 
 import bench
 from atr import SlipDecoder, make_atr, parse_atr, slip_encode
+from secure import Channel
 
-HTTP_PORT = 8080      # the operator's browser connects here
+OFFSET = int(os.environ.get("MCT431_PORT_OFFSET", 0))   # the automatic tests move every port (see broker.py)
+HTTP_PORT = 8080 + OFFSET  # the operator's browser connects here
 HOTSPOT_IP = "192.168.137.1"  # the laptop's own address while its Windows Mobile hotspot is on
 MQTT_HOST = os.environ.get("MCT431_MQTT_HOST", "127.0.0.1")   # the broker runs on this laptop
-MQTT_PORT = 1883
+MQTT_PORT = 1883 + OFFSET
 MQTT_USER = os.environ.get("MCT431_MQTT_USER", "gateway")
 MQTT_PASS = os.environ.get("MCT431_MQTT_PASS", "gateway-pass")
-T_B_CMD, T_B_EVT, T_B_HB, T_B_STATE = "mct431/b/cmd", "mct431/b/evt", "mct431/b/hb", "mct431/b/state"
-T_BENCH_REQ, T_BENCH_RESP = "mct431/bench/req", "mct431/bench/resp"
+T_BENCH_RESP = "mct431/bench/resp"
 T_OP_CMD, T_OP_REPLY, T_STATUS = "mct431/operator/cmd", "mct431/operator/reply", "mct431/status"
 REPLY_TIMEOUT = 1.0   # seconds to wait for OK/BAD before sending again
+RELAY_EXTRA = 2.0     # everything may take this much longer over the relay
 MAX_TRIES = 3         # bounded retries: give up after 3 sends
 OFFLINE_AFTER = 3.0   # a station that sent nothing (not even a heartbeat) for 3 s is offline
+QUIET_AFTER = 10.0    # the same for a station in idle mode or asleep, which reports every 4 s only
 SILENT_RESET = 5.0    # A silent for 5 s although its port is open: reopen the port and reset the board
+SILENT_RESET_QUIET = 15.0  # the same while A is in idle mode or asleep
+OTA_PIECE = 4096      # bytes of firmware per message
+OTA_SILENT = 40.0     # the update failed if ESP32 B asks for nothing for this long
+OTA_RESTART = 150.0   # and if it is not back this long after its restart (it gives up a bad program after 90 s)
 RECOVERY_SETTLE = 1.0 # after a Fault, both stations must answer for 1 s before the batch continues
 RECOVERY_RETRY = 3.0  # a recovery attempt that failed is tried again after 3 s
 COMMAND_MAX_AGE = 60  # an MQTT operator command older than this (s) is refused as stale/replayed
@@ -73,10 +88,16 @@ ser = None            # serial port to ESP32 A (None = not open)
 serial_paused_until = 0.0  # benchmark "disconnect" fault: keep the port closed until then
 tx_seq = 0            # sequence number of the next serial frame we send
 rx_seq = None         # sequence number we expect next from ESP32 A
-mq = None             # the MQTT client
-mq_connected = False
-puback_wait = {}      # MQTT message id -> text we published to B, until the broker's PUBACK
-b_state = {"online": False}  # ESP32 B's retained status: online, ip, bench ports
+links = {}            # "home" (our own broker) and, if keys/networks.json names one, "relay" -> MqttLink
+channel = None        # seals and opens the messages to and from ESP32 B (secure.py)
+security = {"opened": 0, "refused": 0}   # messages from B that passed / failed the check
+b_state = {"online": False}  # ESP32 B's retained status: online, session, ip, bench ports, firmware, and "via": which link
+power = {"A": "active", "B": "active"}   # from the heartbeats: active / idle / sensor (A asleep, its sensor failed)
+rssi = None           # ESP32 B's Wi-Fi signal in dBm
+ota = None            # the last wireless update: file, version, size, sent, state (sending/restarting/done/failed), message
+ota_data = b""
+verdicts = deque(maxlen=60)   # last inspected parts, for the operator page
+history = deque(maxlen=600)   # one sample per second (10 minutes), for the page's trend charts (GET /history)
 clients = set()       # open WebSocket connections (operator browsers)
 hotspot = None        # is the laptop's mobile hotspot on? (checked twice a second)
 recent = deque(maxlen=20)  # last events, shown on the operator page
@@ -91,7 +112,7 @@ bench_last = deque(maxlen=8)
 # every result of the last benchmark (all its runs), for the results view on the operator page (GET /bench/results)
 bench_batch = {"results": [], "skipped": [], "planned": 0, "messages": 0, "started": None, "finished": None,
                "stopped": False}
-bench_dir = "bench_results"   # simulator runs go to bench_results_sim, so they never mix with the boards' data
+bench_dir = bench.OUT_DIR     # simulator runs go to bench_results_sim, so they never mix with the boards' data
 
 
 def log(text, show=True):
@@ -167,11 +188,13 @@ async def serial_task(port):
             t = time.perf_counter()
             for frame in decoder.feed(data):
                 handle_serial_frame(frame, t)
-        if time.monotonic() - max(last_seen["A"], opened_at) > SILENT_RESET:
+        limit = SILENT_RESET if power["A"] == "active" else SILENT_RESET_QUIET
+        if time.monotonic() - max(last_seen["A"], opened_at) > limit:
             # seen on the real board: A went silent for 17 min while its port stayed open without any error
-            log(f"ESP32 A silent for {SILENT_RESET:.0f} s on an open port: reopening {port} and resetting the board")
+            log(f"ESP32 A silent for {limit:.0f} s on an open port: reopening {port} and resetting the board")
             ser.close()
             ser, reset = None, True
+            power["A"] = "active"
             continue
         await asyncio.sleep(0.002)
 
@@ -208,8 +231,9 @@ def send_serial(text):
         log(f"cannot send {text!r}: serial port to ESP32 A is not open")
         return
     frame = make_atr(0, tx_seq, text)
-    try:
-        ser.write(slip_encode(frame))
+    wake = b"" if power["A"] == "active" else b"\xC0" * 32   # A in light sleep: activity on the line wakes it, and it
+    try:                                                     # loses those first bytes. SLIP ends in a row mean nothing
+        ser.write(wake + slip_encode(frame))
     except serial.SerialException as e:
         log(f"serial write failed: {e}")
         return
@@ -218,53 +242,103 @@ def send_serial(text):
 
 
 # ---------------------------------------------------------------- link to ESP32 B (MQTT) and the broker
+class MqttLink:
+    """One broker connection, in paho's own thread; every callback is handed to the asyncio loop.
+    home  = our own broker on this laptop (also carries the operator's commands, the status and the benchmark)
+    relay = a broker on the internet that both networks reach. It only sees sealed messages under a random topic."""
+
+    def __init__(self, name, host, port, user, password, prefix, tls=False, ca=None):
+        self.name, self.host, self.port, self.user, self.prefix = name, host, port, user, prefix
+        self.connected, self.complained = False, False
+        self.puback_wait = {}      # MQTT message id -> text we published to B, until the broker's PUBACK
+        c = self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, clean_session=True,
+                                      client_id="gateway" if name == "home" else "g" + secrets.token_hex(8))
+        if user:
+            c.username_pw_set(user, password)
+        if tls:
+            c.tls_set(ca_certs=ca or None)      # None = the certificate authorities this PC trusts
+        if name == "home":
+            # Last will: if this program disappears (window closed, crash), the broker replaces the retained status
+            # with this "offline" message, so an operator never takes the last status of a dead gateway for a live one.
+            c.will_set(T_STATUS, json.dumps({"gateway": "offline", "why": "last will: the gateway's connection to the broker broke"}),
+                       qos=1, retain=True)
+        later = lambda f, *a: loop.call_soon_threadsafe(f, *a)
+        c.on_connect = lambda c, u, f, rc, p: later(self.on_connect, rc)
+        c.on_connect_fail = lambda c, u: later(self.on_connect_fail)
+        c.on_disconnect = lambda c, u, f, rc, p: later(self.on_disconnect, rc)
+        c.on_message = lambda c, u, m: later(on_mqtt_message, self, m.topic, m.payload, time.perf_counter())
+        c.on_publish = lambda c, u, mid, rc, p: later(self.on_puback, mid)
+        c.on_socket_open = lambda c, u, s: s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)   # as in broker.py
+        c.reconnect_delay_set(1, 5)
+        c.connect_async(host, port, keepalive=10)
+        c.loop_start()
+
+    def on_connect(self, rc):
+        if rc.is_failure:
+            log(f"the {self.name} broker refused the gateway's login ({rc}): check "
+                + ("MCT431_MQTT_USER/PASS and mqtt_users.json" if self.name == "home" else "keys/networks.json"))
+            return
+        self.connected, self.complained = True, False
+        topics = [(f"{self.prefix}/b/evt", 1), (f"{self.prefix}/b/hb", 0), (f"{self.prefix}/b/state", 1)]
+        if self.name == "home":
+            topics += [(T_BENCH_RESP, 1), (T_OP_CMD, 1)]
+        for topic, qos in topics:
+            self.client.subscribe(topic, qos)
+        log(f"MQTT {self.name} broker connected ({self.host}:{self.port}, user {self.user or '-'})")
+
+    def on_connect_fail(self):
+        if not self.complained:
+            log(f"MQTT {self.name} broker {self.host}:{self.port} cannot be reached; trying again")
+            self.complained = True
+
+    def on_disconnect(self, rc):
+        if self.connected:
+            log(f"MQTT {self.name} broker connection lost ({rc}); reconnecting")
+        self.connected = False
+        self.puback_wait.clear()
+
+    def on_puback(self, mid):
+        """The broker accepted one of our QoS 1 publishes to B: delivery to the broker. B's own RCVD follows: delivery to B."""
+        text = self.puback_wait.pop(mid, None)
+        if text and text.split()[0] in ("CONFIG", "JOB"):
+            log(f"[{text}] 1-DELIVERY: the broker accepted the publish (PUBACK)", show=False)
+
+    def publish_sealed(self, leaf, data, qos):
+        return self.client.publish(f"{self.prefix}/{leaf}", channel.seal(leaf, data), qos=qos).mid
+
+
 def mqtt_start():
-    """Connect to the broker in paho's own thread; every callback is handed to the asyncio loop."""
-    global mq
-    mq = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="gateway", clean_session=True)
-    mq.username_pw_set(MQTT_USER, MQTT_PASS)
-    # Last will: if this program disappears (window closed, crash), the broker replaces the retained status with
-    # this "offline" message, so an operator never takes the last status of a dead gateway for a live one.
-    mq.will_set(T_STATUS, json.dumps({"gateway": "offline", "why": "last will: the gateway's connection to the broker broke"}),
-                qos=1, retain=True)
-    mq.on_connect = lambda c, u, f, rc, p: loop.call_soon_threadsafe(on_mqtt_connect, rc)
-    mq.on_disconnect = lambda c, u, f, rc, p: loop.call_soon_threadsafe(on_mqtt_disconnect, rc)
-    mq.on_message = lambda c, u, m: loop.call_soon_threadsafe(on_mqtt_message, m.topic, m.payload, time.perf_counter())
-    mq.on_publish = lambda c, u, mid, rc, p: loop.call_soon_threadsafe(on_puback, mid)
-    mq.on_socket_open = lambda c, u, s: s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)   # as in broker.py
-    mq.reconnect_delay_set(1, 5)
-    mq.connect_async(MQTT_HOST, MQTT_PORT, keepalive=10)
-    mq.loop_start()
+    links["home"] = MqttLink("home", MQTT_HOST, MQTT_PORT, MQTT_USER, MQTT_PASS, "mct431")
+    with open(os.path.join("keys", "networks.json"), encoding="utf-8") as f:
+        relay = json.load(f)["relay"]
+    if relay["host"]:
+        links["relay"] = MqttLink("relay", relay["host"], relay["port"], relay["user"], relay["password"], site, True,
+                                  relay.get("ca"))
 
 
-def on_mqtt_connect(rc):
-    global mq_connected
-    if rc.is_failure:
-        log(f"MQTT broker refused the gateway's login ({rc}): check MCT431_MQTT_USER/PASS and mqtt_users.json")
-        return
-    mq_connected = True
-    for topic, qos in ((T_B_EVT, 1), (T_B_HB, 0), (T_B_STATE, 1), (T_BENCH_RESP, 1), (T_OP_CMD, 1)):
-        mq.subscribe(topic, qos)
-    log(f"MQTT broker connected ({MQTT_HOST}:{MQTT_PORT}, user {MQTT_USER})")
+def b_link():
+    """The link ESP32 B connected on last."""
+    return links[b_state.get("via", "home")]
 
 
-def on_mqtt_disconnect(rc):
-    global mq_connected
-    if mq_connected:
-        log(f"MQTT broker connection lost ({rc}); reconnecting")
-    mq_connected = False
-    puback_wait.clear()
-
-
-def on_mqtt_message(topic, payload, t):
-    if topic == T_B_EVT:
-        text = payload.decode("ascii", "backslashreplace")
-        log(f"MQTT RX {text!r}", show=False)
+def on_mqtt_message(link_, topic, payload, t):
+    leaf = topic[len(link_.prefix) + 1:]
+    if leaf in ("b/evt", "b/hb", "b/state"):
+        try:   # a state may be older than the last one (kept by the broker, or a last will): its session number orders it
+            text = channel.open(leaf, payload, fresh=leaf != "b/state").decode("ascii", "backslashreplace")
+        except ValueError as e:
+            security["refused"] += 1
+            log(f"SECURITY: a message on {leaf} ({link_.name}) was REFUSED: {e}")
+            return
+        security["opened"] += 1
+        if leaf == "b/state":
+            on_b_state(text, link_.name)
+            return
+        if leaf == "b/evt":
+            log(f"MQTT RX {text!r}  [{len(payload)} bytes, sealed]", show=False)
         on_message("B", text)
-    elif topic == T_B_HB:
-        last_seen["B"] = time.monotonic()
-    elif topic == T_B_STATE:
-        on_b_state(payload.decode("ascii", "backslashreplace"))
+    elif link_.name != "home":
+        return
     elif topic == T_BENCH_RESP:
         last_seen["B"] = time.monotonic()
         if link.bench_mqtt_handler:
@@ -273,52 +347,64 @@ def on_mqtt_message(topic, payload, t):
         on_operator_mqtt(payload)
 
 
-def on_b_state(text):
-    """ESP32 B publishes 'online ip=... tcp=6000 udp=6001 modbus=502' (retained) when it connects; the
-    broker publishes B's last will 'offline' if B disappears without saying goodbye."""
+def on_b_state(text, via):
+    """ESP32 B publishes 'online s=... fw=... ip=... tcp=6000 ...' (retained) when it connects and 'sleeping s=...
+    reason=sensor' before it sleeps; the broker publishes B's last will 'offline s=...' if B disappears without saying
+    goodbye. s is the number of B's connection: news about an older connection than the current one is ignored."""
     global b_state
-    words = text.split()
-    new = {"online": bool(words) and words[0] == "online"}
-    for w in words[1:]:
-        if "=" in w:
-            k, v = w.split("=", 1)
-            new[k] = v if k == "ip" else int(v)
-    if new.get("online") != b_state.get("online") or new.get("ip") != b_state.get("ip"):
-        log(f"ESP32 B {'online at ' + new.get('ip', '?') if new['online'] else 'OFFLINE (MQTT last will)'}")
-    if new["online"]:
-        last_seen["B"] = time.monotonic()
-    b_state = new
+    kind, *words = text.split()
+    new = {k: int(v) if v.isdigit() else v for k, v in (w.split("=", 1) for w in words)}
+    if new["s"] < b_state.get("s", 0):
+        return
+    was, b_state = b_state, {**b_state, **new, "online": kind == "online", "asleep": kind == "sleeping"}
+    if kind == "sleeping":
+        log(f"ESP32 B goes into DEEP SLEEP: {new['reason']} failure. It wakes by itself when the sensor is good again")
+    elif kind != "online":
+        if was["online"]:
+            log("ESP32 B OFFLINE (MQTT last will). If its network is gone it sleeps, and looks for one of its networks "
+                "after 2, 5, 10, 20, 30, 30 ... s")
+    else:
+        b_state["via"] = via
+        woke = {"sensor": " after a deep sleep (the sensor is good again)",
+                "network": f" after {new['naps']} deep sleep(s), {new['slept']} s in all, without a network"}
+        log(f"ESP32 B online at {new['ip']} ({via} network, firmware {new['fw']}){woke.get(new['woke'], '')}")
+        on_ota_restart()
 
 
 def send_b(text):
-    if not mq_connected:
-        log(f"cannot send {text!r}: the gateway is not connected to the MQTT broker")
+    b = b_link()
+    if not b.connected:
+        log(f"cannot send {text!r}: the gateway is not connected to the {b.name} broker")
         return
-    puback_wait[mq.publish(T_B_CMD, text, qos=1).mid] = text
-    log(f"MQTT TX {text!r}", show=False)
-
-
-def on_puback(mid):
-    """The broker accepted one of our QoS 1 publishes to B: delivery to the broker. B's own RCVD follows: delivery to B."""
-    text = puback_wait.pop(mid, None)
-    if text and text.split()[0] in ("CONFIG", "JOB"):
-        log(f"[{text}] 1-DELIVERY: the broker accepted the publish (PUBACK)", show=False)
+    b.puback_wait[b.publish_sealed("b/cmd", text, 1)] = text
+    log(f"MQTT TX {text!r}  [sealed, {b.name}]", show=False)
 
 
 def online(device):
-    if device == "A":
-        return ser is not None and time.monotonic() - last_seen["A"] < OFFLINE_AFTER
-    return bool(mq_connected and b_state.get("online") and time.monotonic() - last_seen["B"] < OFFLINE_AFTER)
+    return not offline_reason(device)
 
 
 def offline_reason(device):
-    if device == "A" and ser is None:
-        return "ESP32 A is offline: its serial port is gone (USB cable unplugged?)"
-    if device == "B" and not mq_connected:
-        return "ESP32 B is unreachable: the gateway lost the MQTT broker"
-    if device == "B" and not b_state.get("online"):
-        return "ESP32 B is offline: its MQTT connection is gone (last will received)"
-    return f"ESP32 {device} is offline: nothing received for {OFFLINE_AFTER:.0f} s"
+    """Why this station cannot work now ("" = it can)."""
+    limit = OFFLINE_AFTER if power[device] == "active" else QUIET_AFTER
+    if device == "A":
+        if ser is None:
+            return "ESP32 A is offline: its serial port is gone (USB cable unplugged?)"
+    else:
+        b = b_link()
+        if not b.connected:
+            return f"ESP32 B is unreachable: the gateway lost the {b.name} MQTT broker"
+        if b_state.get("asleep"):
+            return "ESP32 B is in deep sleep: its inspection sensor failed. It wakes when the sensor is good again"
+        if not b_state["online"]:
+            return "ESP32 B is offline: its MQTT connection is gone (last will received)"
+        if b.name == "relay":
+            limit += RELAY_EXTRA
+    if time.monotonic() - last_seen[device] >= limit:
+        return f"ESP32 {device} is offline: nothing received for {limit:.0f} s"
+    if power[device] == "sensor":
+        return f"ESP32 {device} is asleep: its production sensor failed. It continues when the sensor is good again"
+    return ""
 
 
 def hotspot_on():
@@ -351,9 +437,9 @@ class BenchLink:
         await asyncio.sleep(seconds)
 
     def mqtt_publish(self, topic, payload, qos):
-        if not mq_connected:
+        if not links["home"].connected:
             return False
-        return mq.publish(topic, payload, qos=qos).rc == mqtt.MQTT_ERR_SUCCESS
+        return links["home"].client.publish(topic, payload, qos=qos).rc == mqtt.MQTT_ERR_SUCCESS
 
     def b_addr(self, kind):
         if not b_state.get("ip") or kind not in b_state:
@@ -383,16 +469,17 @@ async def request(device, text, msg_id, done_timeout):
     """Send a command/job and wait for ACCEPTANCE and COMPLETION; send it again on timeout (bounded).
     Returns the completion result (e.g. "PASS"). Raises RuntimeError if it fails."""
     p = pending[(device, msg_id)] = Pending(device, text)
+    extra = RELAY_EXTRA if device == "B" and b_link().name == "relay" else 0
     try:
         for attempt in range(1, MAX_TRIES + 1):
             if attempt > 1:
                 log(f"[{text}] retry {attempt}/{MAX_TRIES}")
             send_serial(text) if device == "A" else send_b(text)
             try:
-                await asyncio.wait_for(p.accepted.wait(), REPLY_TIMEOUT)
+                await asyncio.wait_for(p.accepted.wait(), REPLY_TIMEOUT + extra)
                 if p.rejected:
                     raise RuntimeError(f"ESP32 {device} rejected '{text}': {p.rejected}")
-                await asyncio.wait_for(p.done.wait(), done_timeout)
+                await asyncio.wait_for(p.done.wait(), done_timeout + extra)
                 if p.rejected:                     # accepted before, refused now: the station restarted meanwhile
                     raise RuntimeError(f"ESP32 {device} rejected '{text}': {p.rejected}")
                 return p.result
@@ -409,20 +496,38 @@ def on_message(device, text):
     words = text.split()
     try:
         if words[0] == "HB":
-            return                      # heartbeat: only says "I am alive"
+            on_heartbeat(device, words[1:])
+            return
         msg_id = int(words[1])
         if words[0] == "PART" and device == "A":
             on_part(msg_id)
         elif words[0] in ("RCVD", "OK", "BAD", "DONE"):
             on_reply(device, words[0], msg_id, " ".join(words[2:]))
+        elif words[0] in ("NEED", "FLASHED") and device == "B":
+            on_ota(words[0], msg_id, words[2:])
         else:
             log(f"unknown message from ESP32 {device} ignored: {text!r}")
     except (IndexError, ValueError):
         log(f"malformed message from ESP32 {device} ignored: {text!r}")
 
 
+def on_heartbeat(device, words):
+    """'HB active', 'HB idle -51' ...: the station is alive, how it saves power, and (B) its Wi-Fi signal."""
+    global rssi
+    now = words[0] if words else "active"
+    if now != power[device]:
+        power[device] = now
+        log(f"ESP32 {device} " + {"active": "is fully awake", "idle": "is in IDLE mode (no work): it saves power and reports every 4 s",
+                                  "sensor": "is ASLEEP: its sensor failed"}.get(now, now))
+    if len(words) > 1:
+        rssi = int(words[1])
+
+
 def on_reply(device, kind, msg_id, extra):
     p = pending.get((device, msg_id))   # the same operator cmd_id can be pending on A and on B
+    if p is None and kind == "BAD" and ota_active() and msg_id == ota["id"]:
+        end_ota("failed", f"ESP32 B refused it: {extra}")
+        return
     if p is None:
         log(f"[{kind} {msg_id}] from ESP32 {device}: late reply for a finished/unknown id: ignored as stale", show=kind != "RCVD")
     elif kind == "RCVD":
@@ -439,6 +544,85 @@ def on_reply(device, kind, msg_id, extra):
         p.result = extra
         log(f"[{p.text}] 3-COMPLETION: finished" + (f" -> {extra}" if extra else ""))
         p.done.set()
+
+
+# ---------------------------------------------------------------- wireless update of ESP32 B (OTA)
+FIRMWARE_TAG = re.compile(rb"MCT431-FW:B:(\d+\.\d+\.\d+)\0")   # in every program for ESP32 B (station_b.ino)
+firmware_seen = {}    # (name, size, time) -> version, so a file is read only once
+
+
+def firmware_files():
+    """The programs in firmware/ that are really for ESP32 B, newest file first."""
+    found = []
+    os.makedirs("firmware", exist_ok=True)
+    for e in os.scandir("firmware"):
+        if e.name.endswith(".bin"):
+            s = e.stat()
+            key = (e.name, s.st_size, s.st_mtime)
+            if key not in firmware_seen:
+                with open(e.path, "rb") as f:
+                    tag = FIRMWARE_TAG.search(f.read())
+                firmware_seen[key] = tag and tag[1].decode()
+            if firmware_seen[key]:
+                found.append({"file": e.name, "version": firmware_seen[key], "size": s.st_size, "time": s.st_mtime})
+    return sorted(found, key=lambda f: -f["time"])
+
+
+def ota_active():
+    return bool(ota and ota["state"] in ("sending", "restarting"))
+
+
+def end_ota(how, message):
+    ota.update(state=how, message=message)
+    log(f"UPDATE {ota['version']} {how.upper()}: {message}")
+
+
+async def op_ota(p):
+    """Send firmware/<file> to ESP32 B over the encrypted link. B asks for one piece after the other (NEED id offset)."""
+    global ota, ota_data
+    if state != "Idle" or bench_running() or ota_active():
+        raise ValueError("an update needs the line Idle, no benchmark and no other update")
+    f = next((f for f in firmware_files() if f["file"] == p.get("file")), None)
+    if f is None:
+        raise ValueError("choose a program for ESP32 B from the firmware/ folder")
+    if not online("B"):
+        raise ValueError(offline_reason("B"))
+    op_accepted(p)
+    with open(os.path.join("firmware", f["file"]), "rb") as fp:
+        ota_data = fp.read()
+    ota = {"id": p["cmd_id"], "file": f["file"], "version": f["version"], "size": len(ota_data), "sent": 0,
+           "state": "sending", "message": "", "from": b_state["fw"], "app": b_state["app"], "at": time.monotonic()}
+    text = f"OTA {ota['id']} {len(ota_data)} {hashlib.sha256(ota_data).hexdigest()}"
+    try:
+        await request("B", text, ota["id"], 5)
+    except RuntimeError as e:
+        end_ota("failed", str(e))
+        raise
+    return f"sending {f['version']} to ESP32 B"
+
+
+def on_ota(word, msg_id, words):
+    if not ota_active() or msg_id != ota["id"]:
+        return
+    ota["at"] = time.monotonic()
+    if word == "FLASHED":
+        ota.update(state="restarting", sent=ota["size"])
+        log(f"UPDATE {ota['version']}: ESP32 B has all {ota['size']} bytes, the SHA-256 is right. It restarts into it now")
+        return
+    offset = int(words[0])
+    ota["sent"] = offset
+    if b_link().connected:
+        b_link().publish_sealed("b/ota", offset.to_bytes(4, "big") + ota_data[offset:offset + OTA_PIECE], 0)
+
+
+def on_ota_restart():
+    """ESP32 B is online again. It runs the new program (now from its other flash slot), or it went back to the old one."""
+    if not ota_active() or ota["state"] == "sending":   # sending: after a short network loss B goes on asking for pieces
+        return
+    if b_state["app"] != ota["app"]:
+        end_ota("done", f"ESP32 B runs {b_state['fw']} now (before: {ota['from']})")
+    else:
+        end_ota("failed", f"the new program did not reach the gateway, so ESP32 B went back to {b_state['fw']}")
 
 
 # ---------------------------------------------------------------- production mode
@@ -502,6 +686,7 @@ async def inspection_task():
         time_ms = (time.monotonic() - b["queued_at"][part_id]) * 1000
         csv_file.write(f"{b['no']},{part_id},{verdict},{time_ms:.0f}\n")
         csv_file.flush()
+        verdicts.append({"id": part_id, "verdict": verdict, "ms": round(time_ms)})
         if b["accepted"] + b["rejected"] == b["target"]:
             finish_batch("complete")
 
@@ -668,13 +853,15 @@ async def op_start(p):
         raise ValueError("switch to Production mode first")
     if state != "Idle":
         raise ValueError(f"cannot start while {state}: press Stop first")
+    if ota_active():
+        raise ValueError("wait until ESP32 B has its new program")
     target, capacity, cycle_ms = int(p["target"]), int(p["capacity"]), int(p["cycle_ms"])
     n, k, inspect_ms = int(p["N"]), int(p["K"]), int(p["inspect_ms"])
     if not (1 <= target <= 1000 and 1 <= capacity <= 100 and 50 <= cycle_ms <= 60000):
         raise ValueError("need target 1-1000, capacity 1-100, cycle time 50-60000 ms")
     for device in "AB":
         if not online(device):
-            raise ValueError(f"ESP32 {device} is offline")
+            raise ValueError(offline_reason(device))
     op_accepted(p)
     # 1) give ESP32 B the examiner's rule; B itself checks that the values are valid. The operator's cmd_id goes
     #    unchanged to B (CONFIG) and then to A (START): each station sees it once.
@@ -751,12 +938,16 @@ async def op_mode(p):
     new = p.get("mode")
     if new not in ("production", "benchmark"):
         raise ValueError("mode must be 'production' or 'benchmark'")
-    if state != "Idle" or (bench_task and not bench_task.done()):
+    if state != "Idle" or bench_running():
         raise ValueError("the mode can only change while Idle and no benchmark is running")
     op_accepted(p)
     mode = new
     log(f"MODE: {mode}")
     return f"{mode} mode"
+
+
+def bench_running():
+    return bool(bench_task and not bench_task.done())
 
 
 def as_list(value, allowed, cast=str):
@@ -774,8 +965,8 @@ async def op_bench_start(p):
     global bench_task, bench_stop
     if mode != "benchmark":
         raise ValueError("switch to Benchmarking mode first")
-    if bench_task and not bench_task.done():
-        raise ValueError("a benchmark is already running")
+    if bench_running() or ota_active():
+        raise ValueError("a benchmark or an update is already running")
     protocols = as_list(p.get("protocols"), bench.PROTOCOLS)
     sizes = as_list(p.get("sizes"), bench.BENCH_SIZES, int)
     rates = as_list(p.get("rates"), bench.RATES, int)
@@ -785,9 +976,12 @@ async def op_bench_start(p):
     if not (1 <= reps <= 10 and 10 <= messages <= 5000):
         raise ValueError("need repetitions 1-10 and 10-5000 messages per run")
     if "serial" in protocols and not online("A"):
-        raise ValueError("ESP32 A is offline (needed for the serial benchmark)")
-    if any(x != "serial" for x in protocols) and not (online("B") and b_state.get("ip")):
-        raise ValueError("ESP32 B is offline or its address is unknown")
+        raise ValueError(offline_reason("A") + " (needed for the serial benchmark)")
+    if any(x != "serial" for x in protocols):
+        if not online("B"):
+            raise ValueError(offline_reason("B"))
+        if b_link().name != "home":
+            raise ValueError("ESP32 B is on another network: only the serial benchmark can run")
     runs = bench.matrix(protocols, sizes, rates, reps, faults)
     if p.get("resume", True):
         done = bench.done_runs(bench_dir, messages)   # only runs that finished with this same number of messages
@@ -802,7 +996,7 @@ async def op_bench_start(p):
 
 
 async def op_bench_stop(p):
-    if not (bench_task and not bench_task.done()):
+    if not bench_running():
         raise ValueError("no benchmark is running")
     op_accepted(p)
     bench_stop.set()
@@ -824,10 +1018,12 @@ async def bench_runner(runs, messages):
             break
         log(f"BENCHMARK run {bench_plan['done'] + 1}/{len(runs)}: {protocol}, {size} B, {rate}/s, "
             f"repetition {rep}, fault {fault}")
-        try:
+        try:      # wake the station; B also opens its TCP, UDP and Modbus test ports
+            n = new_ids()
+            await (request("A", f"WAKE {n}", n, 1) if protocol == "serial" else request("B", f"BENCH {n} 1", n, 1))
             s = await bench.run_one(link, protocol, size, rate, rep, fault, messages, out_dir=bench_dir,
                                     stop=bench_stop, on_progress=set_progress)
-        except (ConnectionError, OSError, ValueError) as e:
+        except (ConnectionError, OSError, ValueError, RuntimeError) as e:
             log(f"BENCHMARK run skipped: {e}")
             bench_batch["skipped"].append(f"{protocol} {size} B {rate}/s r{rep} {fault}: {e}")
             await asyncio.sleep(1)
@@ -842,13 +1038,19 @@ async def bench_runner(runs, messages):
             f"RTT median {s['rtt_median_ms']} ms, p95 {s['rtt_p95_ms']} ms, goodput {s['goodput_Bps']} B/s, "
             f"missing {s['missing']}, corrupted {s['corrupted']}, duplicate {s['duplicate']}"
             + (f", recovery {s['recovery_s']} s" if s["recovery_s"] is not None else ""))
+    if any(r[0] != "serial" for r in runs):
+        try:
+            n = new_ids()
+            await request("B", f"BENCH {n} 0", n, 1)
+        except RuntimeError as e:
+            log(f"ESP32 B did not confirm that its test ports are closed: {e}")
     set_progress(None)
     bench_batch.update(finished=time.strftime("%H:%M:%S"), stopped=bench_stop.is_set())
     log("BENCHMARK stopped by the operator" if bench_stop.is_set() else "BENCHMARK finished")
 
 
 HANDLERS = {"start": op_start, "pause": op_pause, "resume": op_resume, "stop": op_stop, "mode": op_mode,
-            "bench_start": op_bench_start, "bench_stop": op_bench_stop}
+            "bench_start": op_bench_start, "bench_stop": op_bench_stop, "ota": op_ota}
 
 
 def operator_cmd_id(value):
@@ -898,8 +1100,8 @@ def reject_mqtt(kind, why, msg):
     cmd_id = msg.get("cmd_id") if isinstance(msg, dict) else None
     user = msg.get("user") if isinstance(msg, dict) else None
     log(f"[mqtt operator] REJECTED {kind}: {why} (cmd_id={cmd_id!r}, user={user!r})")
-    if mq_connected:
-        mq.publish(T_OP_REPLY, json.dumps({"cmd_id": cmd_id, "ok": False, "rejected": kind, "message": why}), qos=1)
+    if links["home"].connected:
+        links["home"].client.publish(T_OP_REPLY, json.dumps({"cmd_id": cmd_id, "ok": False, "rejected": kind, "message": why}), qos=1)
 
 
 def on_operator_mqtt(payload):
@@ -932,8 +1134,8 @@ def on_operator_mqtt(payload):
 
 async def mqtt_command(msg):
     answer = await execute_command(msg["action"], msg["params"], operator_cmd_id(msg["cmd_id"]), f"MQTT, user {msg['user']}")
-    if mq_connected:
-        mq.publish(T_OP_REPLY, json.dumps({"cmd_id": msg["cmd_id"], **answer}), qos=1)
+    if links["home"].connected:
+        links["home"].client.publish(T_OP_REPLY, json.dumps({"cmd_id": msg["cmd_id"], **answer}), qos=1)
 
 
 # ---------------------------------------------------------------- web server (HTTP + WebSocket)
@@ -962,7 +1164,12 @@ async def command(request):
 
 async def bench_results(request):
     """GET /bench/results: every run of the last benchmark, shown as tables and a chart on the operator page."""
-    return web.json_response(dict(bench_batch, dir=bench_dir, sim=bench_dir != "bench_results"))
+    return web.json_response(dict(bench_batch, dir=bench_dir, sim=bench_dir != bench.OUT_DIR))
+
+
+async def get_history(request):
+    """GET /history: the last 10 minutes for the trend charts, one sample per second."""
+    return web.json_response(list(history))
 
 
 FIGURE = re.compile(r"\d\d_[a-z0-9_]+\.png")   # e.g. 02_steadiness_median_p95.png
@@ -1001,13 +1208,17 @@ def make_status():
         info = {k: b[k] for k in ("no", "target", "capacity", "cycle_ms", "inspect_ms", "N", "K",
                                   "first", "last", "accepted", "rejected", "faults")}
         info["produced"] = len(b["queued_at"])
-    running = bool(bench_task and not bench_task.done())
+    running = bench_running()
     now = time.monotonic()
     faults = [{"batch": f["batch"], "reason": f["reason"], "start": f["start"], "end": f["end"], "how": f["how"],
                "duration_s": round((f["t_end"] or now) - f["t0"], 1)} for f in fault_history]   # open fault: so far
     return {"gateway": "online", "time": time.strftime("%H:%M:%S"),   # gateway clock, shown to the operator
-            "mode": mode, "state": state, "fault": fault_reason, "faults": faults, "A": online("A"), "B": online("B"),
-            "hotspot": hotspot, "mqtt": mq_connected, "b_ip": b_state.get("ip"), "batch": info,
+            "t": round(time.time()), "mode": mode, "state": state, "fault": fault_reason, "faults": faults, "A": online("A"), "B": online("B"),
+            "hotspot": hotspot, "mqtt": links["home"].connected, "b_ip": b_state.get("ip"), "batch": info,
+            "why": {d: offline_reason(d) for d in "AB"}, "power": {"A": power["A"], "B": "sensor" if b_state.get("asleep") else power["B"]},
+            "rssi": rssi, "link": {"via": b_link().name, "relay": links["relay"].connected if "relay" in links else None},
+            "b": {k: b_state.get(k) for k in ("fw", "woke", "naps", "slept")}, "security": security, "verdicts": list(verdicts),
+            "ota": ota and {k: v for k, v in ota.items() if k not in ("id", "at", "app")}, "firmware": firmware_files(),
             "queue": list(queue), "inspecting": inspecting or (b["redo"] if b else None), "report": last_report, "log": list(recent),
             "bench": {"running": running, "progress": bench_progress, "plan": dict(bench_plan),
                       "last": list(bench_last), "results": len(bench_batch["results"]),
@@ -1029,24 +1240,36 @@ async def monitor_task():
                 log(f"laptop mobile hotspot is ON: ESP32 B and the operator PC reach this laptop at {HOTSPOT_IP} "
                     f"(operator page http://{HOTSPOT_IP}:{HTTP_PORT})")
             else:
-                log(f"laptop mobile hotspot is OFF (no address {HOTSPOT_IP}): ESP32 B cannot connect. "
-                    "Turn it on in Settings > Network & internet > Mobile hotspot")
+                log(f"laptop mobile hotspot is OFF (no address {HOTSPOT_IP}): "
+                    + ("ESP32 B can only be reached through the relay" if "relay" in links else
+                       "ESP32 B cannot connect. Turn it on in Settings > Network & internet > Mobile hotspot"))
         for device in "AB":
             if not online(device):
                 go_fault(offline_reason(device))
         check_recovery()
+        if ota_active():
+            quiet = time.monotonic() - ota["at"]
+            if ota["state"] == "sending" and quiet > OTA_SILENT:
+                end_ota("failed", "ESP32 B stopped asking for it. It still runs the old program")
+            elif ota["state"] == "restarting" and quiet > OTA_RESTART:
+                end_ota("failed", "ESP32 B did not come back after its restart")
+        if tick % 2 == 0:
+            b = batch
+            history.append({"t": round(time.time()), "queue": len(queue), "cap": b["capacity"] if b else None, "state": state, "made": len(b["queued_at"]) if b else None,
+                            "inspected": b["accepted"] + b["rejected"] if b else None,
+                            "rssi": rssi if online("B") else None})
         status = json.dumps(make_status())
         for ws in list(clients):
             try:
                 await ws.send_str(status)
             except Exception:
                 clients.discard(ws)
-        if tick % 2 == 0 and mq_connected:
-            mq.publish(T_STATUS, status, qos=0, retain=True)
+        if tick % 2 == 0 and links["home"].connected:
+            links["home"].client.publish(T_STATUS, status, qos=0, retain=True)
 
 
 async def main():
-    global log_file, csv_file, loop, bench_dir
+    global log_file, csv_file, loop, bench_dir, channel, site
     if len(sys.argv) < 2:
         print(__doc__)
         print("Serial ports on this PC:", ", ".join(p.device for p in serial.tools.list_ports.comports()) or "none")
@@ -1054,12 +1277,18 @@ async def main():
     port = sys.argv[1]
     if port.startswith("socket://"):
         bench_dir = "bench_results_sim"
-        print("simulator mode: benchmark results go to bench_results_sim/ (the boards' results go to bench_results/)")
+        print(f"simulator mode: benchmark results go to bench_results_sim/ (the boards' results go to {bench.OUT_DIR}/)")
     sys.stdout.reconfigure(errors="replace")
     os.chdir(os.path.dirname(os.path.abspath(__file__)))   # logs/, next_id.txt, keys live next to this file
     if sys.platform == "win32":
         import ctypes
         ctypes.windll.winmm.timeBeginPeriod(1)              # 1 ms timer: the benchmark schedule stays accurate
+    try:
+        with open(os.path.join("keys", "link.json")) as f:
+            keys = json.load(f)
+    except OSError:
+        sys.exit("no keys/link.json: run make_keys.py first")
+    channel, site = Channel(keys["secret"], "gw"), keys["site"]
     os.makedirs("logs", exist_ok=True)
     session = time.strftime("%Y%m%d_%H%M%S")
     log_file = open(f"logs/gateway_{session}.log", "w", encoding="utf-8")
@@ -1075,6 +1304,7 @@ async def main():
     app.router.add_get("/ws", websocket)
     app.router.add_post("/api/{action}", command)
     app.router.add_get("/bench/results", bench_results)
+    app.router.add_get("/history", get_history)
     app.router.add_get("/justification/{name}", justification)
     runner = web.AppRunner(app)
     await runner.setup()

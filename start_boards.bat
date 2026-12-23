@@ -1,5 +1,5 @@
 @echo off
-rem MCT431 Milestone 2 - DOUBLE-CLICK to start everything WITH the real boards.
+rem MCT431 V1.5 - DOUBLE-CLICK to start everything WITH the real boards.
 rem Before: plug ESP32 A into this laptop (USB). It checks the laptop's Mobile hotspot (opens its Settings page
 rem if it is off), finds ESP32 A's COM port by itself, closes MCT431 windows left open from last time, opens two
 rem windows (MCT431 1 broker, 2 gateway), waits until they are ready, then opens the operator page.

@@ -49,7 +49,7 @@ newest value.
 ![](figures/02_steadiness_median_p95.png)
 
 **Read it:** dot = median (half the answers are faster). Diamond = 95th percentile (95 % are
-faster). A short line means steady timing. These are the same numbers as in report section 7.2: the
+faster). A short line means steady timing. These are the same numbers as report Table 10: the
 median of the 18 runs per protocol.
 
 **Say:**
